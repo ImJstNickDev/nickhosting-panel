@@ -9,6 +9,7 @@ import {
 } from '@nickhosting/core';
 import { type Database, notifyGatewayChange, recordAudit } from '@nickhosting/database';
 import type { FilemanJobServices, GameBackupPolicy } from '@nickhosting/game-sdk';
+import { hasBackupPresetRules } from '@nickhosting/game-sdk';
 import { parseCommand, processJob } from '@nickhosting/jobs';
 import {
   type ApplicationServer,
@@ -26,10 +27,15 @@ import { z } from 'zod';
 import { type Environment, lockResources, physicalMemoryMiB } from './admission.js';
 import { assertServerBackendAllocations } from './allocation-pool.js';
 import {
+  assertMaintenanceEmpty,
   backupOptionsSchema,
   backupRetentionSchema,
   canResumeBackup,
+  guardedBackupStop,
+  MaintenanceAdmissionRefused,
   resolveBackupMode,
+  retainedBackupDeletions,
+  SkipOccupiedMaintenance,
 } from './backup-policy.js';
 import { effectiveNodeOverhead } from './configuration.js';
 import { isGatewayConsoleSleep } from './gateway-console-contract.js';
@@ -49,7 +55,9 @@ import {
   minecraftContentSelectsWorld,
 } from './minecraft-content-contracts.js';
 import { createOperationTiming, type OperationTiming } from './operation-timing.js';
+import { confirmedRecoveryPoints } from './recovery-points.js';
 import { assertGatewaySleepFence, revokeGatewayRoutesForDeletion } from './registry.js';
+import { admitScheduledMaintenance } from './schedules.js';
 import { assertIdleSleepAllowed } from './sleep-policy.js';
 import { consumeStopEscalation, stopEscalation } from './stop-escalation.js';
 import { assertNoPendingUpload } from './upload-admission.js';
@@ -124,6 +132,7 @@ export interface LifecycleOptions {
   adapter: PterodactylAdapter;
   backupSchemaAvailable?: (db: Kysely<Database>) => Promise<boolean>;
   backupPolicy?: (context: GameLifecycleContext) => Promise<GameBackupPolicy>;
+  maintenancePlayerCount?: (context: GameLifecycleContext) => Promise<number | null>;
   prepareBackup?: (context: GameLifecycleContext, mode: 'offline' | 'live') => Promise<void>;
   cleanupBackup?: (context: GameLifecycleContext, mode: 'offline' | 'live') => Promise<void>;
   backupEventsEnabled?: (db: Kysely<Database>, serverId: string) => Promise<boolean>;
@@ -1243,6 +1252,50 @@ export async function processServerOperation(
           if (metadataContent) await assertQuiescentReservation(tx);
         }),
       );
+    const scheduleMarker = operation.plan.scheduleAutomation as
+      | { integrationAction?: string }
+      | undefined;
+    const guardedPower = Boolean(
+      scheduleMarker?.integrationAction && ['stop', 'restart'].includes(operation.action),
+    );
+    const nativeEmpty = async () =>
+      assertMaintenanceEmpty(
+        async () => (await options.maintenancePlayerCount?.(gameContext())) ?? null,
+      );
+    const handoffMaintenance = async () => {
+      if (!guardedPower) return;
+      try {
+        await nativeEmpty();
+        const observedAt = Date.now();
+        await db.transaction().execute(async (tx) => {
+          const { generation, stopIntent } = await admitScheduledMaintenance(
+            tx,
+            server.id,
+            jobId,
+            operation.action as 'stop' | 'restart',
+            options.env ?? {},
+            observedAt,
+          );
+          await update(
+            {
+              plan: {
+                ...operation.plan,
+                scheduleAutomation: {
+                  ...(operation.plan.scheduleAutomation as Record<string, unknown>),
+                  gatewayGeneration: generation,
+                  ...(operation.action === 'stop' ? { stopIntent } : {}),
+                },
+                scheduledMaintenanceAdmitted: true,
+              },
+            },
+            tx,
+          );
+        });
+      } catch (error) {
+        if (error instanceof DomainError) throw new MaintenanceAdmissionRefused(error);
+        throw error;
+      }
+    };
     const effect = async <T>(
       phase: string,
       perform: (verifiedServer?: ApplicationServer) => Promise<T>,
@@ -1514,6 +1567,25 @@ export async function processServerOperation(
       try {
         result = await timed('provider_effect', () => perform(verifiedServer));
       } catch (error) {
+        if (guardedPower && phase === 'power' && error instanceof MaintenanceAdmissionRefused) {
+          await update({
+            effect_state: 'none',
+            plan: { ...operation.plan, rejected: true, rejectionCode: error.rejection.code },
+          });
+          throw error.rejection;
+        }
+        if (
+          guardedPower &&
+          phase === 'power' &&
+          error instanceof SkipOccupiedMaintenance &&
+          operation.plan.scheduledMaintenanceAdmitted !== true
+        ) {
+          await update({
+            effect_state: 'none',
+            plan: { ...operation.plan, maintenanceSkippedReason: error.reason },
+          });
+          throw error;
+        }
         const modContent = operation.plan.satisfactoryContent as
           | { kind?: string; mode?: string }
           | undefined;
@@ -1864,7 +1936,7 @@ export async function processServerOperation(
       await update({
         phase: 'backup_complete',
         effect_state: 'confirmed',
-        plan: { ...operation.plan, backupComplete: true },
+        plan: { ...operation.plan, backupComplete: true, backupChecksum: checksum },
       });
       return true;
     };
@@ -1967,33 +2039,44 @@ export async function processServerOperation(
         }
         if (operation.plan.backupWasRunning === true && operation.phase !== 'backup_stop') {
           await effect('backup_stop', async (verifiedServer) => {
-            await options.prepareGameStop?.(gameContext());
-            await options.adapter.stopWithConfirmation(
-              server.pterodactyl_id ?? 0,
-              server.pterodactyl_identifier ?? '',
-              {
-                ...(verifiedServer ? { verifiedServer } : {}),
-                beforePower: async () => {
-                  await ownedRemote(db, server, options);
-                  await options.authorizeEffect(jobId, server.id, db);
-                },
-                authorize: async () => {
-                  try {
-                    await (options.authorizeIntent ?? options.authorizeEffect)(
-                      jobId,
-                      server.id,
-                      db,
-                    );
-                    return true;
-                  } catch {
-                    return false;
-                  }
-                },
-                onConfirmed: async () =>
-                  update({ plan: { ...operation.plan, backupStopConfirmed: true } }),
+            const skipped = await guardedBackupStop(
+              request.whenEmpty
+                ? async () => (await options.maintenancePlayerCount?.(gameContext())) ?? null
+                : undefined,
+              async (confirmEmpty) => {
+                await options.prepareGameStop?.(gameContext());
+                await options.adapter.stopWithConfirmation(
+                  server.pterodactyl_id ?? 0,
+                  server.pterodactyl_identifier ?? '',
+                  {
+                    ...(verifiedServer ? { verifiedServer } : {}),
+                    beforePower: async () => {
+                      await ownedRemote(db, server, options);
+                      await options.authorizeEffect(jobId, server.id, db);
+                      await confirmEmpty();
+                    },
+                    authorize: async () => {
+                      try {
+                        await (options.authorizeIntent ?? options.authorizeEffect)(
+                          jobId,
+                          server.id,
+                          db,
+                        );
+                        return true;
+                      } catch {
+                        return false;
+                      }
+                    },
+                    onConfirmed: async () =>
+                      update({ plan: { ...operation.plan, backupStopConfirmed: true } }),
+                  },
+                );
               },
             );
+            if (skipped)
+              await update({ plan: { ...operation.plan, backupSkippedReason: skipped } });
           });
+          if (operation.plan.backupSkippedReason) return false;
         }
         // Recovery may prove that the temporary stop completed even after its reply was lost.
         if (!options.confirmAlreadyStopped || !(await options.confirmAlreadyStopped(server.id, db)))
@@ -2069,16 +2152,19 @@ export async function processServerOperation(
           .where('job.state', '=', 'succeeded')
           .orderBy('job.completed_at', 'desc')
           .execute();
-        const ids = previous
+        const eligible = previous
           .filter(
             (row) =>
               row.plan.backupComplete === true &&
               (row.plan.scheduleAutomation as { scheduleId?: unknown } | undefined)?.scheduleId ===
                 automation.scheduleId,
           )
-          .map((row) => row.plan.backupId)
-          .filter((id): id is string => typeof id === 'string')
-          .slice(retention.keepLast - 1);
+          .flatMap((row) =>
+            typeof row.plan.backupId === 'string'
+              ? [{ id: row.plan.backupId, completedAt: row.completed_at }]
+              : [],
+          );
+        const ids = retainedBackupDeletions(eligible, retention, nowOf(options));
         await update({
           plan: {
             ...operation.plan,
@@ -2887,6 +2973,12 @@ export async function processServerOperation(
       if (worldFileContent) worldContentIdentity = { remote, checkedAt: nowOf(options).getTime() };
       if (['start', 'stop', 'restart'].includes(operation.action)) {
         const action = operation.action as 'start' | 'stop' | 'restart';
+        if (
+          guardedPower &&
+          operation.plan.maintenanceSkippedReason &&
+          !operation.plan.scheduledMaintenanceAdmitted
+        )
+          return finish(true);
         const observedStop = await completeObservedStop(remote);
         if (observedStop) return observedStop;
         const externalStop = await completeExternalStop();
@@ -2895,6 +2987,11 @@ export async function processServerOperation(
         if (observedStart) return observedStart;
         const current = leanPlannedStart ? undefined : (initialResources ?? (await resources()));
         if (operation.phase === 'planned') {
+          if (guardedPower) {
+            if (current?.current_state !== 'running')
+              throw new SkipOccupiedMaintenance('maintenance_inactive');
+            await nativeEmpty();
+          }
           if (
             action === 'stop' &&
             current?.current_state === 'offline' &&
@@ -2923,9 +3020,12 @@ export async function processServerOperation(
             }
             if (!leanPlannedStart && (!installed(remote) || remote.suspended))
               throw new DomainError('configuration_invalid');
-            if (preparedStartAdmission) await preparedStartAdmission();
-            else if (options.reserveStart) await options.reserveStart(server.id, jobId, action, db);
-            else throw new DomainError('configuration_invalid');
+            if (!guardedPower) {
+              if (preparedStartAdmission) await preparedStartAdmission();
+              else if (options.reserveStart)
+                await options.reserveStart(server.id, jobId, action, db);
+              else throw new DomainError('configuration_invalid');
+            }
             const reservation = await db
               .selectFrom('resource_reservations')
               .select('server_id')
@@ -3040,6 +3140,7 @@ export async function processServerOperation(
                           // A durable write can wait; never outlive the original fence.
                           assertGatewaySleepFence(operation.plan, nowOf(options));
                         }
+                        await handoffMaintenance();
                       } catch (error) {
                         if (!(error instanceof DomainError)) throw error;
                         throw new PterodactylError('permission_denied', 'client', 'rejected');
@@ -3085,6 +3186,7 @@ export async function processServerOperation(
             await effect('power', async () => {
               if (action === 'restart' && !consolePower)
                 await options.prepareGameStop?.(gameContext());
+              await handoffMaintenance();
               return options.adapter.power(server.pterodactyl_identifier ?? '', action);
             });
           const stopped = await completeObservedStop();
@@ -3163,7 +3265,11 @@ export async function processServerOperation(
       if (operation.action === 'backup') {
         if (operation.plan.backupComplete === true || operation.plan.backupFailed === true)
           return completeStandaloneBackup();
-        if (!(await prepareStandaloneBackup())) return wait('backup_offline_confirmation');
+        if (operation.plan.backupSkippedReason) return finish(true);
+        if (!(await prepareStandaloneBackup()))
+          return operation.plan.backupSkippedReason
+            ? finish(true)
+            : wait('backup_offline_confirmation');
         if (await backup()) return completeStandaloneBackup();
         return wait('backup_confirmation');
       }
@@ -3423,6 +3529,14 @@ export async function processServerOperation(
           );
           if (!snapshot.completed_at || !snapshot.is_successful || !snapshot.checksum)
             throw new DomainError('validation_failed');
+          if (operation.plan.truncate === true) {
+            const policy = await options.backupPolicy?.(gameContext());
+            if (
+              hasBackupPresetRules(snapshot.ignored_files, policy) ||
+              (await confirmedRecoveryPoints(db, server.id, [snapshot])).has(backupId)
+            )
+              throw new DomainError('validation_failed');
+          }
           const copies = (
             await options.adapter.listBackups(server.pterodactyl_identifier ?? '')
           ).filter((backup) => backup.name === snapshot.name);
@@ -3546,6 +3660,14 @@ export async function processServerOperation(
       }
       throw new DomainError('validation_failed');
     } catch (error) {
+      if (
+        guardedPower &&
+        error instanceof SkipOccupiedMaintenance &&
+        !operation.plan.scheduledMaintenanceAdmitted
+      ) {
+        await update({ plan: { ...operation.plan, maintenanceSkippedReason: error.reason } });
+        return finish(true);
+      }
       // If the live confirmation was lost, inspect the prepared process now.
       // A failed recovery already attempted in this delivery is never repeated.
       if (

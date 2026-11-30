@@ -381,8 +381,8 @@ scans exhausting the Gateway CPU budget and creating gaps between listener lease
 SMR browsing omits its search filter when empty; nonempty searches require at least
 three characters, matching the upstream API. Custom management sections declare
 explicit UI write permissions while API authorization remains authoritative. The
-Satisfactory sections require `server:manage` for changes and retain read-only
-browsing for `server:read`.
+compiled Satisfactory section descriptors determine read and write grants. The
+current grants and additional file permissions are described below.
 
 Long Steam installations retain a bounded one-hour native event subscription. The
 existing worker installation collector also persists an actual authenticated
@@ -627,7 +627,7 @@ receive an authenticated textual explanation instead of being queued or executed
 | `nickhosting start` | Uses normal wake admission, consent and coalescing. This is an explicit additional wake trigger alongside Join. |
 | `nickhosting stop` | Requests immediate forced sleep without waiting for inactivity or zero players. Saves first, disconnects players, confirms stop and remains wakeable. |
 | `nickhosting restart` | Saves and restarts an online instance through existing admission/readiness. A sleeping instance directs the administrator to `start`. |
-| `nickhosting mods` | Returns exactly `Coming Soon :)`, as requested; no mod-manager operation is exposed yet. |
+| `nickhosting mods [status\|list [page]\|updates [page]]` | Shows the last panel-applied mod set. Updates use the recorded game build and compatible releases from SMR. Reads work during sleep. |
 
 All commands, including help and mods, require a native Administrator token bound
 to the native caller identity (Steam/Epic or the native anonymous identity when
@@ -1772,8 +1772,67 @@ also renames its optional configuration. Conflicts can be skipped or renamed;
 Fileman rechecks the selection and sends approved files through its exclusive
 upload queue. Transfer results are per file. After a partial transfer, inspect
 the session listing and Fileman transfer result before taking further action.
-Paired copy, rename and deletion with recovery from partial or uncertain writes
-remain open in #32.
+Copy, rename and delete work on a module and its optional companion together.
+The server records intent and file digests before publishing changes. A client
+can reopen an interrupted operation from another tab and recheck the same
+receipt. If a third-party writer changes the files, the panel surfaces the
+conflict and preserves the evidence needed to recover.
 
 See the [native blueprint file layout](https://satisfactory.wiki.gg/wiki/Blueprint)
 and the [binary fixture reference](https://github.com/etothepii4/satisfactory-file-parser/tree/main/src/test).
+
+### Worlds, settings and mod interoperability
+
+**Worlds** opens existing saves through Fileman while the game is stopped.
+The Save files view checks the selected file's header before import. The
+game reads the embedded session name. Import writes to the dedicated server’s
+`SaveGames/server` directory through the existing transfer queue. A readable header establishes file format, build and declared session.
+When the save build differs from the last NetCL reported by this server’s native UDP query, import shows the two numbers and the observation date. The user can upload either way. This lookup reads the stored observation and leaves a sleeping server asleep.
+The game confirms an active world separately through native server state.
+Create and load show the requested session while waiting for that observation.
+Two saves from the same session share the same native session identifier.
+
+A save can carry a private-to-server note and a retention pin. The native
+safety-save rotation respects pinned names in addition to the configured rolling
+count. Concurrent edits use a revision check. The world detail lists the latest
+save and the latest panel safety save present in the observed enumeration.
+Copy for testing creates a separate file with the same embedded game session.
+A portable ZIP contains the selected save, regular blueprint files from its
+session and a JSON manifest. Users with mod read access can include the world's
+explicitly recorded panel mod profile. Recording a profile has no effect on the
+game files.
+
+**Settings** uses encrypted observations for the offline view. Edited settings
+remain in the current user's view until reviewed. Applying changes requires a
+fresh comparison against the live native values, including the world for
+advanced settings. The credential has its own permission. **FICSIT Overview**
+can show the configured connection address and recorded CPU/memory samples.
+History uses the existing platform cursor for older samples within the selected
+time window.
+
+**Mods** compares a local SMM3 profile against installed server descriptors.
+It preserves the distinction between an exact client lock, the policy for a
+requested mod and the declared platform targets. The comparison stays in the
+browser. An installed mod can link to its real configuration in Fileman, and
+its details identify installed dependents. Release information and dependency
+resolution remain in the existing plan/review workflow. The in-game commands
+use the authenticated command path described above.
+
+### Operations, access and diagnostics
+
+Satisfactory declares separate read and write grants for its tools, with
+dedicated grants for native API credentials and diagnostics. File, Activity
+and backup operations still require the corresponding platform grants. The
+notification preference belongs to a user and server, scoped to the current
+support identity where applicable. Open server workspaces consume the existing
+Activity events and claim a shared cursor to avoid duplicate notices across
+tabs.
+
+Diagnostics can export a preview of recent startup and change events and
+measure disk use by game-data category on demand. The report strips identifiers
+and private configuration from its export. Disk measurement reports partial
+coverage if a limit or unavailable directory prevents a complete count.
+A locally configured connection is distinct from an externally tested result.
+
+Recovery points, backup presets, restore preview, retention and scheduled
+occupancy checks share the platform backup lifecycle. See [Backups](BACKUPS.md).

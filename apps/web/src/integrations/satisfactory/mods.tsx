@@ -23,8 +23,11 @@ import { ConfirmDialog, Dialog, ErrorNotice, Input, Select } from '../../compone
 import { Pagination, SearchField } from '../../components/workspace-controls.js';
 import type { GameSectionViewProps } from '../../features/game-section-view.js';
 import { useRequestOperation } from '../../features/servers.js';
+import { fileDirectoryQuery } from '../../features/service-contracts.js';
 import '../../components/addon-workspace.css';
 import './mods.css';
+import { InstalledModContext } from './installed-mod-context.js';
+import { ProfileComparison } from './profile-comparison.js';
 
 const AddonDescription = lazy(() =>
   import('../../components/addon-description.js').then((module) => ({
@@ -210,9 +213,16 @@ function useIncrementalPreview(
 }
 
 export function SatisfactoryModsSection(props: GameSectionViewProps) {
-  return <ModsWorkspace key={props.serverId} {...props} />;
+  const identity = fileDirectoryQuery(props.serverId, '').queryKey[3];
+  const scope = JSON.stringify([
+    props.serverId,
+    identity,
+    props.canManage,
+    ...props.permissionKeys,
+  ]);
+  return <ModsWorkspace key={scope} {...props} scope={scope} />;
 }
-function ModsWorkspace(props: GameSectionViewProps) {
+function ModsWorkspace(props: GameSectionViewProps & { scope: string }) {
   const t = useT();
   const searchHintId = useId();
   const [view, setView] = useState<View>('installed');
@@ -253,21 +263,28 @@ function ModsWorkspace(props: GameSectionViewProps) {
   const requestPower = useRequestOperation(props.serverId);
   const viewHeading = useRef<HTMLHeadingElement>(null);
   const snapshot = useQuery({
-    queryKey: ['satisfactory-mods', props.serverId, props.pending],
+    queryKey: ['satisfactory-mods', props.serverId, props.scope, props.pending],
     queryFn: ({ signal }) => controller.snapshot(props.serverId, signal),
     placeholderData: keepPreviousData,
     staleTime: 0,
   });
+  const canInspectFiles = props.permissionKeys.includes('files.read');
+  const canEditExternal =
+    props.canManage &&
+    ['console.power', 'files.sftp', 'files.read', 'files.write', 'files.delete'].every((key) =>
+      props.permissionKeys.includes(key),
+    );
   const inventory = useQuery({
     queryKey: [
       'satisfactory-mods-inventory',
       props.serverId,
+      props.scope,
       snapshot.data?.revision,
       snapshot.data?.externalMode,
       props.runtimeState,
     ],
     queryFn: ({ signal }) => controller.inventory(props.serverId, signal),
-    enabled: !!snapshot.data,
+    enabled: !!snapshot.data && canInspectFiles,
     staleTime: 0,
     refetchOnWindowFocus: false,
   });
@@ -288,7 +305,7 @@ function ModsWorkspace(props: GameSectionViewProps) {
     enabled: !!project,
   });
   const updates = useQuery({
-    queryKey: ['satisfactory-mods-updates', props.serverId, snapshot.data?.revision],
+    queryKey: ['satisfactory-mods-updates', props.serverId, props.scope, snapshot.data?.revision],
     queryFn: ({ signal }) => controller.updates(props.serverId, signal),
     enabled: false,
   });
@@ -358,16 +375,16 @@ function ModsWorkspace(props: GameSectionViewProps) {
     if (!props.pending && lastPending.current && unrelatedPending.current) {
       unrelatedPending.current = false;
       // Revision/runtime changes already select a fresh inventory query.
-      if (pendingInventoryKey.current === inventoryKey) void inventory.refetch();
+      if (canInspectFiles && pendingInventoryKey.current === inventoryKey) void inventory.refetch();
     }
     lastPending.current = props.pending;
-  }, [props.pending, props.runtimeState, ownPreview, data, inventory.refetch]);
+  }, [props.pending, props.runtimeState, ownPreview, data, inventory.refetch, canInspectFiles]);
   useEffect(() => {
     if (view === 'review') viewHeading.current?.focus();
   }, [view]);
 
   async function refresh() {
-    await Promise.all([snapshot.refetch(), inventory.refetch()]);
+    await Promise.all([snapshot.refetch(), canInspectFiles && inventory.refetch()]);
   }
   async function execute(action: () => Promise<void>, repeatable = false) {
     if (operationPending.current) return;
@@ -820,7 +837,7 @@ function ModsWorkspace(props: GameSectionViewProps) {
           )}
           {inventory.error ? (
             <ErrorNotice error={inventory.error} retry={() => void inventory.refetch()} />
-          ) : inventory.isPending ? (
+          ) : canInspectFiles && inventory.isPending ? (
             <p role="status">{t(key('readingInventory'))}</p>
           ) : visibleInstalled.length === 0 ? (
             <ModsEmpty
@@ -1171,6 +1188,16 @@ function ModsWorkspace(props: GameSectionViewProps) {
               fallback={t(key('noDescription'))}
             />
           </Suspense>
+          {props.permissionKeys.includes('files.read') &&
+            inventory.data?.items.some((item) => item.reference === project.reference) && (
+              <InstalledModContext
+                serverId={props.serverId}
+                reference={project.reference}
+                requiredBy={inventory.data.items
+                  .filter((item) => item.dependencies?.includes(project.reference))
+                  .map((item) => item.name)}
+              />
+            )}
           {!!project.authors?.length && <p className="muted">{project.authors.join(', ')}</p>}
           {details.error && (
             <ErrorNotice error={details.error} retry={() => void details.refetch()} />
@@ -1268,6 +1295,13 @@ function ModsWorkspace(props: GameSectionViewProps) {
           className="satisfactory-mod-dialog"
         >
           {errorNode}
+          {props.permissionKeys.includes('files.read') && (
+            <ProfileComparison
+              key={props.serverId}
+              inventory={inventory.data}
+              inventoryError={inventory.error}
+            />
+          )}
           <ul className="satisfactory-profile-list">
             {data?.profiles.map((profile) => (
               <li key={profile.id}>
@@ -1447,6 +1481,29 @@ function ModsWorkspace(props: GameSectionViewProps) {
                 {t(key('sftp'))}
               </Link>
               <p className="muted">{t(key('externalProfileHint'))}</p>
+              {inventory.data && (
+                <details>
+                  <summary>{t(key('smmInspection'))}</summary>
+                  <p>{t(key('smmBuild'), { value: inventory.data.gameVersion ?? '—' })}</p>
+                  <p>{t(key('smmDetected'), { count: inventory.data.items.length })}</p>
+                  {inventory.data.items.some((item) => item.issues?.length) && (
+                    <ul>
+                      {inventory.data.items
+                        .filter((item) => item.issues?.length)
+                        .map((item) => (
+                          <li key={item.path}>
+                            {item.name} ·{' '}
+                            <Link
+                              to={`/servers/${encodeURIComponent(props.serverId)}/files?${new URLSearchParams({ directory: item.path })}`}
+                            >
+                              {t('web.files')}
+                            </Link>
+                          </li>
+                        ))}
+                    </ul>
+                  )}
+                </details>
+              )}
               <div className="actions">
                 <button
                   type="button"
@@ -1470,7 +1527,7 @@ function ModsWorkspace(props: GameSectionViewProps) {
                 <button
                   type="button"
                   disabled={
-                    !props.canManage ||
+                    !canEditExternal ||
                     busy ||
                     !stopped ||
                     !inventory.data ||
@@ -1524,7 +1581,7 @@ function ModsWorkspace(props: GameSectionViewProps) {
           ) : (
             <button
               type="button"
-              disabled={!props.canManage || busy || uncertain || changed}
+              disabled={!canEditExternal || busy || uncertain || changed}
               onClick={() => setConfirm('external')}
             >
               {t(key('beginExternal'))}

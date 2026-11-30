@@ -2,6 +2,7 @@ import { defineTrustedFilemanExtension } from '@nickhosting/game-sdk/ui';
 import { satisfactoryFileKind, satisfactoryFileLocations } from '@nickhosting/satisfactory/ui';
 import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router';
+import { satisfactoryServerSaves } from '../../../../../games/satisfactory/src/world-paths.js';
 import { queryClient } from '../../api/client.js';
 import { useT } from '../../app/i18n.js';
 import { Tooltip } from '../../components/tooltip.js';
@@ -10,6 +11,7 @@ import { useFilemanNavigation } from '../../features/fileman/host.js';
 import { fileDirectoryQuery } from '../../features/service-contracts.js';
 import { BlueprintImport, isBlueprintSessionPath } from './blueprint-import.js';
 import { availableGameDirectories, gameDirectoryExists } from './fileman-location.js';
+import { WorldFileImport } from './world-file-import.js';
 import './fileman.css';
 import { comparableSatisfactorySaves, SatisfactorySaveCompare } from './save-compare.js';
 
@@ -166,6 +168,9 @@ function Locations({
         </select>
       </label>
       <WorldsLink serverId={serverId} />
+      {!readOnly && queueNewFiles && path === satisfactoryServerSaves && (
+        <WorldFileImport key={viewerIdentity} serverId={serverId} />
+      )}
       {!readOnly && queueNewFiles && isBlueprintSessionPath(path) && (
         <BlueprintImport key={viewerIdentity} serverId={serverId} path={path} />
       )}

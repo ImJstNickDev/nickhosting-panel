@@ -21,6 +21,7 @@ import {
 } from '../../../games/satisfactory/src/native-auth.js';
 import * as consoleLifecycle from '../../../packages/server-management/src/gateway-orchestration.js';
 import * as satisfactoryApi from '../../../packages/server-management/src/satisfactory-api.js';
+import { ensureSatisfactoryModState } from '../../../packages/server-management/src/satisfactory-mod-manager.js';
 import * as nativeCredentials from '../../../packages/server-management/src/satisfactory-native-credentials.js';
 import { managementFixture } from '../../../packages/server-management/src/test-fixtures.js';
 import { createApp } from './app.js';
@@ -312,7 +313,7 @@ describe('M3 Core service authentication and managed control plane', () => {
       };
       return { input, call, stopped, live, verify };
     }
-    it('serves the complete read-only command tree while sleeping, including exact mods text, without waking or exposing credentials', async () => {
+    it('serves the complete read-only command tree while sleeping, including mod subcommands, without waking or exposing credentials', async () => {
       const { call, live } = await setup();
       const wake = vi.spyOn(consoleLifecycle, 'requestGatewayWake');
       for (const command of [
@@ -323,6 +324,9 @@ describe('M3 Core service authentication and managed control plane', () => {
         'nickhosting version',
         'nickhosting idle',
         'nickhosting mods',
+        'nickhosting mods status',
+        'nickhosting mods list',
+        'nickhosting mods updates',
       ]) {
         const body = await call(command);
         expect(body).toMatchObject({
@@ -332,12 +336,40 @@ describe('M3 Core service authentication and managed control plane', () => {
         expect(JSON.stringify(body)).not.toContain(credentials.serverSecret);
         expect(JSON.stringify(body)).not.toContain(admin);
         if (command === 'nickhosting mods')
-          expect(body.body.data.commandResult).toBe('Coming Soon :)');
+          expect(body.body.data.commandResult).toBe(
+            'nickhosting mods status | list [page] | updates [page]',
+          );
       }
       expect((await call('quit')).body.data.returnValue).toBe(false);
       expect((await call('nickhosting stop')).body.data.returnValue).toBe(true);
       expect((await call('nickhosting restart')).body.data.returnValue).toBe(false);
       expect(wake).not.toHaveBeenCalled();
+      expect(live).not.toHaveBeenCalled();
+    });
+    it('pages the recorded mod lock while sleeping without exposing download links', async () => {
+      const { call, live } = await setup();
+      await ensureSatisfactoryModState(f.db, serverId);
+      const mods = Object.fromEntries(
+        Array.from({ length: 13 }, (_, i) => [
+          'Mod' + String(i).padStart(2, '0'),
+          {
+            version: '1.2.3',
+            dependencies: null,
+            targets: { LinuxServer: { hash: 'abc', link: 'https://example.test/never-export' } },
+          },
+        ]),
+      );
+      await f.db
+        .updateTable('satisfactory_mod_states')
+        .set({ inventory_fingerprint: 'a'.repeat(64), lock: JSON.stringify({ version: 1, mods }) })
+        .where('server_id', '=', serverId)
+        .execute();
+      const last = (await call('nickhosting mods list 2')).body.data;
+      expect(last.commandResult).toContain('Mod12  1.2.3');
+      expect(last.commandResult).not.toContain('never-export');
+      expect(last.commandResult).not.toContain('Mod11');
+      expect((await call('nickhosting mods list 3')).body.data.returnValue).toBe(false);
+      expect((await call('nickhosting mods status')).body.data.commandResult).toContain('13');
       expect(live).not.toHaveBeenCalled();
     });
     it('rejects forged, client, application and other-player credentials before returning even help or mods', async () => {
@@ -363,7 +395,9 @@ describe('M3 Core service authentication and managed control plane', () => {
     });
     it('authenticates online with original Administrator token/player and rejects success-shaped non-204 verification', async () => {
       const { call, live, stopped, verify } = await setup('online');
-      expect((await call('nickhosting mods')).body.data.commandResult).toBe('Coming Soon :)');
+      expect((await call('nickhosting mods')).body.data.commandResult).toBe(
+        'nickhosting mods status | list [page] | updates [page]',
+      );
       expect(live).toHaveBeenCalledWith(expect.anything(), codec, serverId, admin, playerId);
       expect(verify).toHaveBeenCalledWith(
         {
@@ -396,7 +430,12 @@ describe('M3 Core service authentication and managed control plane', () => {
         });
         expect(await response.json()).toMatchObject({
           status: 200,
-          body: { data: { commandResult: 'Coming Soon :)', returnValue: true } },
+          body: {
+            data: {
+              commandResult: 'nickhosting mods status | list [page] | updates [page]',
+              returnValue: true,
+            },
+          },
         });
         if (mode === 'online')
           expect(live).toHaveBeenCalledWith(

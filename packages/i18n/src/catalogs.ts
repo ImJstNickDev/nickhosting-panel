@@ -51,7 +51,22 @@ export const en = {
     'Save and force sleep, disconnecting players. Join can wake it again.',
   'gateway.satisfactory.console.restart':
     'Save and restart the running server, disconnecting players.',
-  'gateway.satisfactory.console.mods': 'Coming Soon :)',
+  'gateway.satisfactory.console.mods':
+    'Show mod status, last applied versions or available updates.',
+  'gateway.satisfactory.console.modsUsage':
+    'nickhosting mods status | list [page] | updates [page]',
+  'gateway.satisfactory.console.modsStatus': 'Last applied mod set: {count}. Mode: {mode}.',
+  'gateway.satisfactory.console.modsManaged': 'managed by NickPanel',
+  'gateway.satisfactory.console.modsExternal': 'external SMM',
+  'gateway.satisfactory.console.modsEmpty': 'No mod set has been recorded by NickPanel.',
+  'gateway.satisfactory.console.modsPage': 'Last applied mods · page {page}/{pages}',
+  'gateway.satisfactory.console.modsUpdates': 'Updates for last applied mods · page {page}/{pages}',
+  'gateway.satisfactory.console.modsNoUpdates': 'No updates found on this page.',
+  'gateway.satisfactory.console.modsBuildUnknown':
+    'The installed game build has not been observed.',
+  'gateway.satisfactory.console.modsCatalogUnavailable':
+    'Mod version information is currently unavailable. Try again.',
+  'gateway.satisfactory.console.modsPageMissing': 'Choose a page from 1 to {pages}.',
   'gateway.satisfactory.console.invalid':
     'Unknown command or invalid arguments. Use nickhosting help.',
   'gateway.satisfactory.console.nativeUnavailable':
@@ -253,7 +268,24 @@ export const it: Record<MessageKey, string> = {
     'Salva e forza la sospensione, disconnettendo i giocatori. Join può risvegliarlo.',
   'gateway.satisfactory.console.restart':
     'Salva e riavvia il server acceso, disconnettendo i giocatori.',
-  'gateway.satisfactory.console.mods': 'Coming Soon :)',
+  'gateway.satisfactory.console.mods':
+    'Mostra lo stato delle mod, le ultime versioni applicate o gli aggiornamenti disponibili.',
+  'gateway.satisfactory.console.modsUsage':
+    'nickhosting mods status | list [pagina] | updates [pagina]',
+  'gateway.satisfactory.console.modsStatus':
+    'Ultimo insieme di mod applicato: {count}. Gestione: {mode}.',
+  'gateway.satisfactory.console.modsManaged': 'NickPanel',
+  'gateway.satisfactory.console.modsExternal': 'SMM esterno',
+  'gateway.satisfactory.console.modsEmpty': 'NickPanel non ha registrato alcun insieme di mod.',
+  'gateway.satisfactory.console.modsPage': 'Ultime mod applicate · pagina {page}/{pages}',
+  'gateway.satisfactory.console.modsUpdates':
+    'Aggiornamenti delle ultime mod applicate · pagina {page}/{pages}',
+  'gateway.satisfactory.console.modsNoUpdates': 'Nessun aggiornamento trovato in questa pagina.',
+  'gateway.satisfactory.console.modsBuildUnknown':
+    'La build installata del gioco non è ancora stata osservata.',
+  'gateway.satisfactory.console.modsCatalogUnavailable':
+    'Le versioni delle mod al momento non sono disponibili. Riprova.',
+  'gateway.satisfactory.console.modsPageMissing': 'Scegli una pagina da 1 a {pages}.',
   'gateway.satisfactory.console.invalid':
     'Comando sconosciuto o argomenti non validi. Usa nickhosting help.',
   'gateway.satisfactory.console.nativeUnavailable':

@@ -24,7 +24,17 @@ it('uses an exact namespace and a bounded single-command grammar', () => {
     kind: 'command',
     name: 'mods',
   });
+  expect(parseSatisfactoryConsoleCommand('NickHosting mods updates 2')).toEqual({
+    kind: 'command',
+    name: 'mods',
+    modsAction: 'updates',
+    page: 2,
+  });
   for (const command of [
+    'nickhosting mods list 0',
+    'nickhosting mods list 1 more',
+    'nickhosting mods install',
+    'nickhosting mods status 2',
     'nickhosting stop;start',
     'nickhosting stop\nquit',
     'nickhosting stop now',

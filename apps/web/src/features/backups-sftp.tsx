@@ -1,3 +1,12 @@
+import type { PublicRecoveryPoint } from '../../../../games/satisfactory/src/recovery.js';
+import {
+  backupPresetForFiles,
+  hasBackupPresetRules,
+} from '../../../../packages/game-sdk/src/backup-presets.js';
+import { SatisfactoryRecoveryVerification } from '../integrations/satisfactory/recovery-verification.js';
+
+type Backup = ProviderBackup & { satisfactoryCheckpoint?: PublicRecoveryPoint };
+
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { type ReactNode, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router';
@@ -13,12 +22,18 @@ import {
   Dialog,
   ErrorNotice,
   Input,
+  Select,
   Textarea,
   Time,
   text,
 } from '../components/ui.js';
 import { IconAction } from '../components/workspace-controls.js';
-import { type Backup, serverPath, useServer, useTransfers } from './service-contracts.js';
+import {
+  type Backup as ProviderBackup,
+  serverPath,
+  useServer,
+  useTransfers,
+} from './service-contracts.js';
 import './backups.css';
 
 type Job = Result<typeof getPlatformJob>;
@@ -167,9 +182,12 @@ function BackupJob({ id, onChange }: { id: string; onChange(): void }) {
         <span>
           {t(job.data?.action === 'restore' ? 'backup.restoreOperation' : 'backup.createOperation')}
         </span>
-        <Badge value={uncertain ? 'uncertain' : (state ?? 'queued')} />
+        <Badge
+          value={outcome?.skipped ? 'skipped' : uncertain ? 'uncertain' : (state ?? 'queued')}
+        />
       </div>
       <Link to={`/activity/${encodeURIComponent(id)}`}>{t('web.viewActivity')}</Link>
+      {outcome?.skipped && <p>{t(`backup.skip.${outcome.skipped}`)}</p>}
       {outcome &&
         (outcome.resume === 'failed' ||
           outcome.resume === 'suppressed' ||
@@ -201,6 +219,8 @@ function BackupWorkspace({ serverId }: { serverId: string }) {
   const [streamConnected, setStreamConnected] = useState(false),
     [jobId, setJobId] = useState<string>(),
     [create, setCreate] = useState(false),
+    [preset, setPreset] = useState(''),
+    [inspected, setInspected] = useState<Backup>(),
     [selected, setSelected] = useState<{
       backup: Backup;
       action: 'restore' | 'delete' | 'rename';
@@ -274,12 +294,23 @@ function BackupWorkspace({ serverId }: { serverId: string }) {
       setBusyId(undefined);
     }
   }
+  const selectedPreset =
+    settings?.policy.presets?.find(
+      (item) => item.id === selected?.backup.satisfactoryCheckpoint?.preset,
+    ) ??
+    (selected && backupPresetForFiles(selected.backup.ignored_files, settings?.policy));
+  const creatingPreset = settings?.policy.presets?.find((item) => item.id === preset);
+  const partial = Boolean(
+    selected?.backup.satisfactoryCheckpoint ||
+      (selected && hasBackupPresetRules(selected.backup.ignored_files, settings?.policy)),
+  );
   function backupName(backup: Backup) {
     return /^nickhosting-operation-[0-9a-f-]{36}$/i.test(backup.name)
       ? t('backup.defaultName', { date: format.date(backup.created_at) })
       : backup.name;
   }
   function openCreate() {
+    setPreset('');
     setMode(settings?.policy?.offline === 'none' && !stopped ? 'live' : 'offline');
     setKey(idempotencyKey());
     setCreate(true);
@@ -375,7 +406,17 @@ function BackupWorkspace({ serverId }: { serverId: string }) {
                       <td className="backup-name">
                         <div>
                           <Icon name="archive" />
-                          <span>{backupName(backup)}</span>
+                          {backup.satisfactoryCheckpoint ? (
+                            <button
+                              className="text-button"
+                              type="button"
+                              onClick={() => setInspected(backup)}
+                            >
+                              {backupName(backup)}
+                            </button>
+                          ) : (
+                            <span>{backupName(backup)}</span>
+                          )}
                           {backup.is_locked && (
                             <Tooltip content={t('backup.locked')}>
                               <span
@@ -495,8 +536,8 @@ function BackupWorkspace({ serverId }: { serverId: string }) {
                 action: 'backup',
                 idempotencyKey: key,
                 name: text(data, 'name') || undefined,
-                ignored: text(data, 'ignored') || undefined,
-                isLocked: data.has('isLocked'),
+                ...(preset ? { preset } : { ignored: text(data, 'ignored') || undefined }),
+                isLocked: creatingPreset?.protected === true || data.has('isLocked'),
                 mode: stopped ? 'offline' : mode,
               },
             });
@@ -544,13 +585,52 @@ function BackupWorkspace({ serverId }: { serverId: string }) {
               )}
             </fieldset>
           )}
-          <Check name="isLocked" label={t('backup.protect')} />
-          <details className="backup-advanced">
-            <summary>{t('backup.advanced')}</summary>
-            <Textarea name="ignored" label={t('backup.excluded')} rows={4} maxLength={10000} />
-            <p className="backup-footnote">{t('backup.excludedHelp')}</p>
-          </details>
+          {Boolean(settings?.policy.presets?.length) && (
+            <Select
+              label={t('backup.contents')}
+              value={preset}
+              onChange={(event) => setPreset(event.target.value)}
+            >
+              <option value="">{t('backup.fullContents')}</option>
+              {settings?.policy.presets?.map((item) => (
+                <option key={item.id} value={item.id}>
+                  {t(item.labelKey)}
+                </option>
+              ))}
+            </Select>
+          )}
+          <Check
+            key={String(creatingPreset?.protected === true)}
+            name="isLocked"
+            label={t('backup.protect')}
+            disabled={creatingPreset?.protected}
+            defaultChecked={creatingPreset?.protected}
+          />
+          {!preset && (
+            <details className="backup-advanced">
+              <summary>{t('backup.advanced')}</summary>
+              <Textarea name="ignored" label={t('backup.excluded')} rows={4} maxLength={10000} />
+              <p className="backup-footnote">{t('backup.excludedHelp')}</p>
+            </details>
+          )}
         </BackupDialog>
+      )}
+      {inspected?.satisfactoryCheckpoint && (
+        <Dialog open title={backupName(inspected)} onClose={() => setInspected(undefined)}>
+          <CheckpointSummary
+            point={inspected.satisfactoryCheckpoint}
+            showModVersions={can('game.satisfactory.mods.read')}
+          />
+          {can('backups.read') &&
+            can('backups.download') &&
+            can('game.satisfactory.diagnostics.read') && (
+              <SatisfactoryRecoveryVerification
+                key={inspected.uuid}
+                serverId={serverId}
+                backupId={inspected.uuid}
+              />
+            )}
+        </Dialog>
       )}
       {selected && (
         <BackupDialog
@@ -581,7 +661,7 @@ function BackupWorkspace({ serverId }: { serverId: string }) {
                   idempotencyKey: key,
                   backupId: selected.backup.uuid,
                   confirm: true,
-                  truncate: data.get('restoreMode') === 'replace',
+                  truncate: !partial && data.get('restoreMode') === 'replace',
                   backupBefore: data.has('backupBefore'),
                 },
               });
@@ -612,23 +692,42 @@ function BackupWorkspace({ serverId }: { serverId: string }) {
                 <p>{t('backup.deleteHelp')}</p>
               ) : (
                 <>
-                  <fieldset className="backup-mode">
-                    <legend>{t('backup.restoreFiles')}</legend>
-                    <label>
-                      <input type="radio" name="restoreMode" value="replace" defaultChecked />
-                      <span>
-                        {t('backup.replace')}
-                        <small>{t('backup.replaceHelp')}</small>
-                      </span>
-                    </label>
-                    <label>
-                      <input type="radio" name="restoreMode" value="preserve" />
-                      <span>
-                        {t('backup.preserve')}
-                        <small>{t('backup.preserveHelp')}</small>
-                      </span>
-                    </label>
-                  </fieldset>
+                  {partial ? (
+                    <div className="stack">
+                      <p>
+                        {t('backup.presetRestore', {
+                          name: selectedPreset ? t(selectedPreset.labelKey) : t('backup.contents'),
+                        })}
+                      </p>
+                      {selected.backup.satisfactoryCheckpoint && (
+                        <CheckpointSummary
+                          point={selected.backup.satisfactoryCheckpoint}
+                          showModVersions={can('game.satisfactory.mods.read')}
+                        />
+                      )}
+                    </div>
+                  ) : (
+                    <>
+                      {' '}
+                      <fieldset className="backup-mode">
+                        <legend>{t('backup.restoreFiles')}</legend>
+                        <label>
+                          <input type="radio" name="restoreMode" value="replace" defaultChecked />
+                          <span>
+                            {t('backup.replace')}
+                            <small>{t('backup.replaceHelp')}</small>
+                          </span>
+                        </label>
+                        <label>
+                          <input type="radio" name="restoreMode" value="preserve" />
+                          <span>
+                            {t('backup.preserve')}
+                            <small>{t('backup.preserveHelp')}</small>
+                          </span>
+                        </label>
+                      </fieldset>
+                    </>
+                  )}
                   <Check
                     name="backupBefore"
                     label={t('backup.beforeRestore')}
@@ -643,6 +742,53 @@ function BackupWorkspace({ serverId }: { serverId: string }) {
         </BackupDialog>
       )}
     </section>
+  );
+}
+
+function CheckpointSummary({
+  point,
+  showModVersions,
+}: {
+  point: PublicRecoveryPoint;
+  showModVersions: boolean;
+}) {
+  const t = useT(),
+    format = useFormat();
+  return (
+    <dl className="details">
+      <div>
+        <dt>{t('backup.contents')}</dt>
+        <dd>{t(`games.satisfactory.recovery.preset.${point.preset}`)}</dd>
+      </div>
+      <div>
+        <dt>{t('backup.observed')}</dt>
+        <dd>{format.date(point.observedAt)}</dd>
+      </div>
+      {point.gameBuild !== null && (
+        <div>
+          <dt>{t('backup.gameBuild')}</dt>
+          <dd>{point.gameBuild}</dd>
+        </div>
+      )}
+      {point.groups.map((group) => (
+        <div key={group.id}>
+          <dt>{t(`games.satisfactory.recovery.preset.${group.id}`)}</dt>
+          <dd>
+            {t('backup.categorySize', { count: group.files, size: format.bytes(group.bytes) })}
+          </dd>
+        </div>
+      ))}
+      {showModVersions && point.lockedMods && (
+        <div>
+          <dt>{t('backup.modVersions')}</dt>
+          <dd>
+            {point.lockedMods.length
+              ? point.lockedMods.map((mod) => `${mod.reference} ${mod.version}`).join(', ')
+              : '—'}
+          </dd>
+        </div>
+      )}
+    </dl>
   );
 }
 

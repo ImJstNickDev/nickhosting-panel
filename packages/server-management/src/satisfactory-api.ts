@@ -13,10 +13,13 @@ import {
 } from '../../../games/satisfactory/src/api.js';
 import { decodeNativePlayerIdentity } from '../../../games/satisfactory/src/native-auth.js';
 import { satisfactoryEnumerationMaxBytes } from '../../../games/satisfactory/src/response-limits.js';
+import type { ObservedSetting } from '../../../games/satisfactory/src/setting-values.js';
 import {
+  checkSatisfactorySettings,
   satisfactoryAdvancedSettingsSchema,
   satisfactoryAdvancedSettingsUpdateSchema,
 } from '../../../games/satisfactory/src/settings.js';
+import { readAdvancedForSession } from '../../../games/satisfactory/src/settings-observation.js';
 import {
   changeSatisfactoryWorld,
   type SatisfactoryWorldAction,
@@ -243,6 +246,7 @@ async function locked<T>(
   db: Kysely<Database>,
   context: AuthContext,
   id: string,
+  permission: string,
   work: (db: Kysely<Database>) => Promise<T>,
 ): Promise<T> {
   return db.connection().execute(async (connection) => {
@@ -253,7 +257,7 @@ async function locked<T>(
     );
     if (!result.rows[0]?.acquired) throw new DomainError('conflict');
     try {
-      const server = await authorizeServer(connection, context, id, 'server:manage');
+      const server = await authorizeServer(connection, context, id, permission);
       if (server.active_operation_id) throw new DomainError('conflict');
       await target(connection, id);
       return await work(connection);
@@ -273,9 +277,9 @@ export async function setSatisfactoryApiToken(
 ): Promise<void> {
   const token = tokenSchema.parse(input);
   if (!isSatisfactoryApplicationToken(token)) throw new DomainError('validation_failed');
-  await locked(db, context, id, async (connection) => {
+  await locked(db, context, id, 'game.satisfactory.settings.credentials', async (connection) => {
     await (await resolveSatisfactoryApi(connection, codec, id, token)).state();
-    await authorizeServer(connection, context, id, 'server:manage');
+    await authorizeServer(connection, context, id, 'game.satisfactory.settings.credentials');
     await storeSatisfactoryApiToken(connection, codec, id, token);
     await recordAudit(connection, context, 'satisfactory.api-token.updated', { serverId: id });
   });
@@ -286,16 +290,27 @@ export async function applySatisfactoryOptions(
   context: AuthContext,
   id: string,
   input: unknown,
+  expected?: Record<string, ObservedSetting>,
 ): Promise<void> {
   const options = z.record(z.string().min(1).max(256), z.string().max(4096)).parse(input);
   if (Object.keys(options).length > 128) throw new DomainError('validation_failed');
-  await locked(db, context, id, async (connection) => {
+  await locked(db, context, id, 'game.satisfactory.settings.write', async (connection) => {
+    const { server } = await target(connection, id);
+    if (server.installation_state !== 'installed' || server.runtime_state !== 'running')
+      throw new DomainError('conflict');
     const api = await resolveSatisfactoryApi(connection, codec, id);
+    const current = await api.options();
+    checkSatisfactorySettings(
+      options,
+      current.serverOptions,
+      current.pendingServerOptions,
+      expected,
+    );
     await recordAudit(connection, context, 'satisfactory.options.requested', {
       serverId: id,
       keys: Object.keys(options),
     });
-    await authorizeServer(connection, context, id, 'server:manage');
+    await authorizeServer(connection, context, id, 'game.satisfactory.settings.write');
     await api.applyOptions(options);
     await recordAudit(connection, context, 'satisfactory.options.updated', {
       serverId: id,
@@ -311,7 +326,7 @@ export async function mutateSatisfactoryWorld(
   id: string,
   request: SatisfactoryWorldAction,
 ): Promise<void> {
-  await locked(db, context, id, async (connection) => {
+  await locked(db, context, id, 'game.satisfactory.worlds.write', async (connection) => {
     const { server } = await target(connection, id);
     if (server.installation_state !== 'installed' || server.runtime_state !== 'running')
       throw new DomainError('conflict');
@@ -322,7 +337,9 @@ export async function mutateSatisfactoryWorld(
       safetySave,
     });
     await changeSatisfactoryWorld(api, request, safetySave, () =>
-      authorizeServer(connection, context, id, 'server:manage').then(() => undefined),
+      authorizeServer(connection, context, id, 'game.satisfactory.worlds.write').then(
+        () => undefined,
+      ),
     );
     await recordAudit(
       connection,
@@ -342,30 +359,26 @@ export async function applySatisfactoryAdvancedSettings(
   input: unknown,
 ): Promise<void> {
   const parsed = satisfactoryAdvancedSettingsUpdateSchema.parse(input);
-  await locked(db, context, id, async (connection) => {
+  await locked(db, context, id, 'game.satisfactory.settings.write', async (connection) => {
     const { server } = await target(connection, id);
     if (server.installation_state !== 'installed' || server.runtime_state !== 'running')
       throw new DomainError('conflict');
     const api = await resolveSatisfactoryApi(connection, codec, id);
-    const [state, current] = await Promise.all([
-      api.state(),
-      api.advancedSettings().then((value) => satisfactoryAdvancedSettingsSchema.parse(value)),
-    ]);
+    const before = await api.state();
+    const { settings, sessionName } = await readAdvancedForSession(api, before);
+    const current = satisfactoryAdvancedSettingsSchema.parse(settings);
     if (
-      !state.isGameRunning ||
-      state.activeSessionName !== parsed.expectedSessionName ||
+      !sessionName ||
+      sessionName !== parsed.expectedSessionName ||
       (!current.creativeModeEnabled && !parsed.confirmEnable)
     )
       throw new DomainError('conflict');
-    if (
-      Object.keys(parsed.settings).some((key) => !Object.hasOwn(current.advancedGameSettings, key))
-    )
-      throw new DomainError('validation_failed');
+    checkSatisfactorySettings(parsed.settings, current.advancedGameSettings, {}, parsed.expected);
     await recordAudit(connection, context, 'satisfactory.advanced-settings.requested', {
       serverId: id,
       keys: Object.keys(parsed.settings),
     });
-    await authorizeServer(connection, context, id, 'server:manage');
+    await authorizeServer(connection, context, id, 'game.satisfactory.settings.write');
     await api.applyAdvancedSettings(parsed.settings);
     await recordAudit(connection, context, 'satisfactory.advanced-settings.updated', {
       serverId: id,

@@ -372,6 +372,30 @@ export function registerFileBrowsingRoutes(
   });
 }
 
+export async function openArchiveFile(
+  adapter: PterodactylAdapter,
+  id: string,
+  entry: ArchiveEntry,
+  authorize: () => Promise<void>,
+  signal: AbortSignal,
+) {
+  await authorize();
+  const current = await inspectFilePath(adapter, id, entry.path);
+  if (
+    !current?.is_file ||
+    current.size !== entry.file.size ||
+    current.modified_at !== entry.file.modified_at
+  )
+    throw new DomainError('conflict');
+  return (
+    await adapter.downloadFile(id, entry.path, {
+      signal,
+      authorize,
+      maxBytes: entry.file.size,
+    })
+  ).body;
+}
+
 /** Shared archive transport. Domain callers supply a fixed validated selection and
  * their own capability; request data can never choose an authorization key. */
 export async function downloadServerArchive(
@@ -390,18 +414,7 @@ export async function downloadServerArchive(
 ) {
   const permission = selection.permission ?? 'files.read';
   const requestedAt = selection.requestedAt ?? new Date();
-  const authorize = () =>
-    service.authorizeTransfer(
-      context,
-      serverId,
-      false,
-      undefined,
-      undefined,
-      undefined,
-      false,
-      permission,
-    );
-  const { id, serverName, entries } = await service.access(
+  const { id, server, entries } = await service.access(
     context,
     serverId,
     false,
@@ -409,7 +422,7 @@ export async function downloadServerArchive(
       await selection.validate?.(id, connection, current, server);
       return {
         id,
-        serverName: server.name,
+        server,
         entries: await collectArchiveEntries(
           service.adapter,
           id,
@@ -422,7 +435,7 @@ export async function downloadServerArchive(
               false,
               connection,
               undefined,
-              undefined,
+              server,
               false,
               permission,
             ),
@@ -433,8 +446,19 @@ export async function downloadServerArchive(
     undefined,
     permission,
   );
+  const authorize = () =>
+    service.authorizeTransfer(
+      context,
+      serverId,
+      false,
+      undefined,
+      undefined,
+      server,
+      false,
+      permission,
+    );
   const name =
-    serverName
+    server.name
       .normalize('NFKD')
       .replace(/\p{M}/gu, '')
       .toLowerCase()
@@ -447,21 +471,7 @@ export async function downloadServerArchive(
   const stream = streamFileZip(
     entries,
     async (entry, signal) => {
-      await authorize();
-      const current = await inspectFilePath(service.adapter, id, entry.path);
-      if (
-        !current?.is_file ||
-        current.size !== entry.file.size ||
-        current.modified_at !== entry.file.modified_at
-      )
-        throw new DomainError('conflict');
-      return (
-        await service.adapter.downloadFile(id, entry.path, {
-          signal,
-          authorize,
-          maxBytes: entry.file.size,
-        })
-      ).body;
+      return openArchiveFile(service.adapter, id, entry, authorize, signal);
     },
     selection.signal,
   );

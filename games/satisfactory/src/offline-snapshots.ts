@@ -15,6 +15,7 @@ const bodies = {
 };
 const observation = z.strictObject({
   observedAt: z.number().finite(),
+  sessionName: z.string().min(1).max(4096).optional(),
   body: z.record(z.string(), z.unknown()),
 });
 const observations = z.record(z.string(), observation);
@@ -38,7 +39,13 @@ export function readOfflineSnapshots(input: unknown): OfflineSnapshots {
       .object({ data: schema, errorCode: z.never().optional() })
       .safeParse(entry.body);
     if (envelope.success)
-      result[operation] = { observedAt: entry.observedAt, body: { data: envelope.data.data } };
+      result[operation] = {
+        observedAt: entry.observedAt,
+        body: { data: envelope.data.data },
+        ...(operation === 'GetAdvancedGameSettings' && entry.sessionName
+          ? { sessionName: entry.sessionName }
+          : {}),
+      };
   }
   return result;
 }

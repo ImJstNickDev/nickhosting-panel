@@ -4,6 +4,7 @@ import {
   satisfactorySaveDirectory,
 } from '@nickhosting/satisfactory/ui';
 import { useEffect, useRef, useState } from 'react';
+import { satisfactoryServerSaves } from '../../../../../games/satisfactory/src/world-paths.js';
 import { ApiError, api } from '../../api/client.js';
 import { useT } from '../../app/i18n.js';
 import { ErrorNotice } from '../../components/ui.js';
@@ -19,10 +20,10 @@ type DirectoryAccess = {
   list(path: string): Promise<DirectoryEntry[]>;
   mkdir(root: string, name: string): Promise<void>;
 };
-function conflict() {
-  return new ApiError('conflict', 'games.satisfactory.worlds.blueprintFolderConflict');
+function conflict(messageKey = 'games.satisfactory.worlds.blueprintFolderConflict') {
+  return new ApiError('conflict', messageKey);
 }
-function isDirectory(entries: DirectoryEntry[], name: string) {
+function isDirectory(entries: DirectoryEntry[], name: string, conflictKey?: string) {
   const matches = entries.filter((entry) => entry.name.toLowerCase() === name.toLowerCase());
   if (!matches.length) return false;
   if (
@@ -31,7 +32,7 @@ function isDirectory(entries: DirectoryEntry[], name: string) {
     matches[0].is_file ||
     matches[0].is_symlink
   )
-    throw conflict();
+    throw conflict(conflictKey);
   return true;
 }
 
@@ -39,38 +40,47 @@ function isDirectory(entries: DirectoryEntry[], name: string) {
 export async function prepareBlueprintSession(session: string, io: DirectoryAccess) {
   const directory = blueprintSessionDirectory(session);
   if (!directory) throw conflict();
+  return prepareSaveDirectories([satisfactoryBlueprintDirectory, directory], io);
+}
+
+async function prepareSaveDirectories(
+  directories: string[],
+  io: DirectoryAccess,
+  conflictKey?: string,
+  missingKey = 'games.satisfactory.worlds.blueprintSaveFolderMissing',
+) {
   let parent = '';
   for (const name of satisfactorySaveDirectory.split('/')) {
-    if (!isDirectory(await io.list(parent), name)) {
-      throw new ApiError('not_found', 'games.satisfactory.worlds.blueprintSaveFolderMissing');
+    if (!isDirectory(await io.list(parent), name, conflictKey)) {
+      throw new ApiError('not_found', missingKey);
     }
     parent = parent ? `${parent}/${name}` : name;
   }
 
   // Verify each component before descent. On a retry, an existing folder is adopted;
   // no cleanup may remove a directory that the game or another user has populated.
-  for (const child of [satisfactoryBlueprintDirectory, directory]) {
+  for (const child of directories) {
     const name = child.slice(parent.length + 1);
-    if (!isDirectory(await io.list(parent), name)) {
+    if (!isDirectory(await io.list(parent), name, conflictKey)) {
       try {
         await io.mkdir(parent, name);
       } catch (error) {
         // A competing mkdir can win between list and create.
         if (!(error instanceof ApiError) || error.status !== 409) throw error;
       }
-      if (!isDirectory(await io.list(parent), name)) throw conflict();
+      if (!isDirectory(await io.list(parent), name, conflictKey)) throw conflict(conflictKey);
     }
     parent = child;
   }
 }
 
-export function BlueprintPrepare({
+export function SaveFolderPrepare({
   serverId,
   session,
   onPrepared,
 }: {
   serverId: string;
-  session: string;
+  session?: string;
   onPrepared(): Promise<void>;
 }) {
   const t = useT(),
@@ -98,7 +108,7 @@ export function BlueprintPrepare({
       controller.signal.throwIfAborted();
     }
     try {
-      await prepareBlueprintSession(session, {
+      const io: DirectoryAccess = {
         list: (path) => {
           checkSession();
           return fileDirectoryQuery(serverId, path, { prepareDownloads: false }).queryFn({
@@ -113,7 +123,15 @@ export function BlueprintPrepare({
             signal: controller.signal,
           });
         },
-      });
+      };
+      if (session === undefined)
+        await prepareSaveDirectories(
+          [satisfactoryServerSaves],
+          io,
+          'games.satisfactory.worldFiles.folderConflict',
+          'games.satisfactory.worldFiles.missing',
+        );
+      else await prepareBlueprintSession(session, io);
       checkSession();
       await onPrepared();
     } catch (failure) {
@@ -137,7 +155,11 @@ export function BlueprintPrepare({
         aria-busy={busy}
         onClick={() => void prepare()}
       >
-        {t('games.satisfactory.worlds.prepareBlueprintFolder')}
+        {t(
+          session === undefined
+            ? 'games.satisfactory.worldFiles.createFolder'
+            : 'games.satisfactory.worlds.prepareBlueprintFolder',
+        )}
       </button>
       {error ? <ErrorNotice error={error} /> : null}
     </div>

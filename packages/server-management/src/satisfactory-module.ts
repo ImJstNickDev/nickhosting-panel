@@ -8,6 +8,7 @@ import {
 import type { GameRuntimeHooks, TrustedGameModule } from './game-modules.js';
 import type { GameLifecycleContext } from './lifecycle.js';
 import { satisfactoryInstallerRetryable } from './satisfactory-installation-retry.js';
+import { prepareSatisfactoryRecoveryPoint } from './satisfactory-recovery.js';
 import { ensureSatisfactoryTlsIdentity } from './satisfactory-tls.js';
 
 export const satisfactoryModule: TrustedGameModule = {
@@ -125,6 +126,18 @@ export function createSatisfactoryModuleRuntime(
   return {
     id: satisfactoryModule.id,
     configureProvision: configure,
+    prepareBackup: prepareSatisfactoryRecoveryPoint,
+    async maintenancePlayerCount(context) {
+      await context.authorize();
+      const { resolveSatisfactoryApi } = await import('./satisfactory-api.js');
+      try {
+        const api = await resolveSatisfactoryApi(context.db, codec, context.server.id);
+        const state = await api.state(AbortSignal.timeout(3000));
+        return state.numConnectedPlayers;
+      } catch {
+        return null;
+      }
+    },
     async installationRetry(context, logs) {
       if (!satisfactoryInstallerRetryable(logs, context.operation().effect_started_at)) return 0;
       return (await getSettings(context.db, env)).values.satisfactoryInstallationRetries;

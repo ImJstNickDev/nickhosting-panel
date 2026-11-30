@@ -3,6 +3,7 @@ import { useRef, useState } from 'react';
 import { consumeWorldsStream } from '../../../../../games/satisfactory/src/ui/worlds-stream.js';
 import type { SatisfactoryWorldsStreamEvent } from '../../../../../games/satisfactory/src/worlds-stream.js';
 import { apiError, apiStream } from '../../api/client.js';
+import { fileDirectoryQuery } from '../../features/service-contracts.js';
 
 type SaveEvent = Extract<SatisfactoryWorldsStreamEvent, { type: 'save' }>;
 export type WorldSave = SaveEvent['save'] & { safety?: SaveEvent['safety'] };
@@ -28,12 +29,14 @@ const empty = (): WorldsView => ({
 /** A stable committed snapshot survives runtime changes and interrupted refreshes.
  * Draft batches copy only changed sessions, at most once per animation interval. */
 export function useWorldsStream(serverId: string, runtimeState: string, poll: boolean) {
-  const saved = useRef({ serverId, view: empty() });
-  if (saved.current.serverId !== serverId) saved.current = { serverId, view: empty() };
+  const identity = fileDirectoryQuery(serverId, '').queryKey[3];
+  const scope = JSON.stringify([serverId, identity]);
+  const saved = useRef({ scope, view: empty() });
+  if (saved.current.scope !== scope) saved.current = { scope, view: empty() };
   const [display, setDisplay] = useState(saved.current);
-  const view = display.serverId === serverId ? display.view : saved.current.view;
+  const view = display.scope === scope ? display.view : saved.current.view;
   const query = useQuery({
-    queryKey: ['satisfactory-worlds', serverId, runtimeState],
+    queryKey: ['satisfactory-worlds', serverId, runtimeState, identity],
     refetchInterval: poll || view.phase === 'starting' ? 3000 : false,
     queryFn: async ({ signal }) => {
       let committed = saved.current.view;
@@ -46,7 +49,7 @@ export function useWorldsStream(serverId: string, runtimeState: string, poll: bo
       const publish = () => {
         if (timer) clearTimeout(timer);
         timer = undefined;
-        if (signal.aborted) return;
+        if (signal.aborted || saved.current.scope !== scope) return;
         if (draft) {
           for (const [index, saves] of pending) {
             const session = draft[index];
@@ -69,7 +72,7 @@ export function useWorldsStream(serverId: string, runtimeState: string, poll: bo
           });
           next = { ...next, sessions };
         }
-        setDisplay({ serverId, view: { ...next } });
+        setDisplay({ scope, view: { ...next } });
       };
       const schedule = () => {
         timer ??= setTimeout(publish, 50);
@@ -129,7 +132,8 @@ export function useWorldsStream(serverId: string, runtimeState: string, poll: bo
               draft = undefined;
               complete = true;
               committed = next;
-              saved.current = { serverId, view: committed };
+              if (saved.current.scope === scope && !signal.aborted)
+                saved.current = { scope, view: committed };
               publish();
               break;
             case 'error':

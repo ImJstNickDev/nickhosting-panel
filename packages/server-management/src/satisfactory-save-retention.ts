@@ -65,7 +65,7 @@ export async function updateSatisfactorySaveRetention(
       tx,
     );
     if (!result.rows[0]?.acquired) throw new DomainError('conflict');
-    const server = await authorizeServer(tx, context, id, 'server:manage');
+    const server = await authorizeServer(tx, context, id, 'game.satisfactory.worlds.write');
     const mapping = await tx
       .selectFrom('runtime_egg_mappings')
       .select('game_id')
@@ -198,19 +198,47 @@ export async function captureSatisfactorySafetySave(
     const signal = AbortSignal.timeout(8000);
     await inspectRoot(context, signal);
     const proof = await fingerprint(context, saveName, signal);
-    await context.db
+    const operation = context.operation();
+    const receipt = {
+      server_id: context.server.id,
+      save_name: saveName,
+      session_name: sessionName,
+      job_id: operation.job_id,
+      path: `${root}/${saveName}.sav`,
+      ...proof,
+      deleted_at: null,
+    };
+    const inserted = await context.db
       .insertInto('satisfactory_safety_saves')
-      .values({
-        server_id: context.server.id,
-        save_name: saveName,
-        session_name: sessionName,
-        job_id: context.operation().job_id,
-        path: `${root}/${saveName}.sav`,
-        ...proof,
-        deleted_at: null,
-      })
+      .values(receipt)
       .onConflict((conflict) => conflict.columns(['server_id', 'save_name']).doNothing())
-      .execute();
+      .returning('job_id')
+      .executeTakeFirst();
+    const schedule = operation.plan.scheduleAutomation as
+      | { integrationAction?: string }
+      | undefined;
+    if (schedule?.integrationAction && ['stop', 'restart'].includes(operation.action)) {
+      // A repeated delivery may encounter its immutable receipt. Only report
+      // confirmation if that receipt still identifies the bytes just observed.
+      const confirmed =
+        inserted ??
+        (await context.db
+          .selectFrom('satisfactory_safety_saves')
+          .select('job_id')
+          .where('server_id', '=', receipt.server_id)
+          .where('save_name', '=', saveName)
+          .where('job_id', '=', receipt.job_id)
+          .where('session_name', '=', sessionName)
+          .where('path', '=', receipt.path)
+          .where('sha256', '=', proof.sha256)
+          .where('modified_at', '=', proof.modified_at)
+          .where('deleted_at', 'is', null)
+          .executeTakeFirst());
+      if (confirmed)
+        await context.update({
+          plan: { ...context.operation().plan, maintenanceSafetySaveConfirmed: true },
+        });
+    }
   } catch {
     await context.event('satisfactory.worlds.retention.capture_skipped');
   }
@@ -390,8 +418,20 @@ export async function rotateSatisfactorySafetySaves(
       await context.event('satisfactory.worlds.retention.adoption_skipped');
     }
   }
+  // Pinned receipts survive in addition to the configured rolling window.
+  const pinnedRows = await context.db
+    .selectFrom('satisfactory_world_annotations')
+    .select('save_name')
+    .where('server_id', '=', context.server.id)
+    .where('session_key', '=', createHash('sha256').update(current.session_name).digest('hex'))
+    .where('session_name', '=', current.session_name)
+    .where('pinned', '=', true)
+    .execute();
+  const pinned = new Set(pinnedRows.map((row) => row.save_name));
   const candidates = safetySaveRotationCandidates(
-    receipts.filter((receipt) => receipt.session_name === current.session_name),
+    receipts.filter(
+      (receipt) => receipt.session_name === current.session_name && !pinned.has(receipt.save_name),
+    ),
     (session) => policies.get(session) ?? policy.defaultKeep,
   );
   if (!candidates.length) return;

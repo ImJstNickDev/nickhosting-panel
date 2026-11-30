@@ -9,18 +9,27 @@ export const satisfactoryConsoleCommands = [
   { name: 'start', usage: 'start', descriptionKey: 'gateway.satisfactory.console.start' },
   { name: 'stop', usage: 'stop', descriptionKey: 'gateway.satisfactory.console.stop' },
   { name: 'restart', usage: 'restart', descriptionKey: 'gateway.satisfactory.console.restart' },
-  { name: 'mods', usage: 'mods', descriptionKey: 'gateway.satisfactory.console.mods' },
+  {
+    name: 'mods',
+    usage: 'mods [status|list|updates] [page]',
+    descriptionKey: 'gateway.satisfactory.console.mods',
+  },
 ] as const;
 export type SatisfactoryConsoleCommand = (typeof satisfactoryConsoleCommands)[number]['name'];
+export type SatisfactoryConsoleModsAction = 'status' | 'list' | 'updates';
 export function isNickHostingCommand(command: string): boolean {
   return /^\s*nickhosting(?:\s|$)/i.test(command);
 }
-export function parseSatisfactoryConsoleCommand(
-  command: string,
-):
+export function parseSatisfactoryConsoleCommand(command: string):
   | { kind: 'native' }
   | { kind: 'invalid' }
-  | { kind: 'command'; name: SatisfactoryConsoleCommand; helpFor?: SatisfactoryConsoleCommand } {
+  | {
+      kind: 'command';
+      name: SatisfactoryConsoleCommand;
+      helpFor?: SatisfactoryConsoleCommand;
+      modsAction?: SatisfactoryConsoleModsAction;
+      page?: number;
+    } {
   if (!isNickHostingCommand(command)) return { kind: 'native' };
   // biome-ignore lint/suspicious/noControlCharactersInRegex: reject line breaks and control-character command injection.
   if (command.length > 512 || /[\x00-\x1f\x7f;]/.test(command)) return { kind: 'invalid' };
@@ -30,6 +39,23 @@ export function parseSatisfactoryConsoleCommand(
   if (descriptor.name === 'help' && args.length === 1) {
     const target = satisfactoryConsoleCommands.find((entry) => entry.name === args[0]);
     return target ? { kind: 'command', name: 'help', helpFor: target.name } : { kind: 'invalid' };
+  }
+  if (descriptor.name === 'mods' && args.length) {
+    const [action, page] = args;
+    if (action === 'status' && args.length === 1)
+      return { kind: 'command', name: 'mods', modsAction: 'status' };
+    if (
+      (action === 'list' || action === 'updates') &&
+      args.length <= 2 &&
+      (!page || /^[1-9]\d{0,3}$/.test(page))
+    )
+      return {
+        kind: 'command',
+        name: 'mods',
+        modsAction: action,
+        ...(page ? { page: Number(page) } : {}),
+      };
+    return { kind: 'invalid' };
   }
   return args.length ? { kind: 'invalid' } : { kind: 'command', name: descriptor.name };
 }

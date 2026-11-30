@@ -350,6 +350,30 @@ it('adopts the six historical native saves and rotates them with the current rec
   expect(f.adapter.deleteFiles).toHaveBeenCalledTimes(2);
   expect(await f.receipts()).toHaveLength(7);
 });
+it('retains a pinned native stop save in addition to the rolling window', async () => {
+  const f = await legacyFixture();
+  await f.persist();
+  const oldest = required(f.jobs.at(-1)),
+    save = 'nh-stop-' + oldest.id;
+  const digest = (s: string) => createHash('sha256').update(s).digest('hex');
+  await f.db
+    .insertInto('satisfactory_world_annotations')
+    .values({
+      server_id: f.id,
+      session_name: 'Test',
+      session_key: digest('Test'),
+      save_key: digest(save),
+      save_name: save,
+      pinned: true,
+      note: 'protected',
+      revision: randomUUID(),
+    })
+    .execute();
+  await rotateSatisfactorySafetySaves(f.context, {}, f.codec);
+  const receipts = await f.receipts();
+  expect(receipts.find((r) => r.save_name === save)?.deleted_at).toBe(null);
+  expect(receipts.filter((r) => r.deleted_at === null)).toHaveLength(6);
+});
 it('excludes wrong-session, unrelated-job, changed-time, ambiguous and symlink legacy files', async () => {
   const f = await legacyFixture();
   required(f.headers[1]).sessionName = 'Other World';

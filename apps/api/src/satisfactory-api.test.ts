@@ -65,7 +65,7 @@ it('requires manage permission before accepting token or option updates', async 
     },
   );
   expect(response.status).toBe(403);
-  expect(mocked.authorize.mock.calls[0]?.[3]).toBe('server:manage');
+  expect(mocked.authorize.mock.calls[0]?.[3]).toBe('game.satisfactory.settings.credentials');
   expect(mocked.setToken).not.toHaveBeenCalled();
 });
 it('rejects malformed token writes without calling the secret store', async () => {
@@ -88,7 +88,7 @@ it.each(['save', 'create', 'load'])('requires manage permission for world %s', a
     { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' },
   );
   expect(response.status).toBe(403);
-  expect(mocked.authorize.mock.calls[0]?.[3]).toBe('server:manage');
+  expect(mocked.authorize.mock.calls[0]?.[3]).toBe('game.satisfactory.worlds.write');
   expect(mocked.world).not.toHaveBeenCalled();
 });
 it('rejects unconfirmed world loads without calling the lifecycle service', async () => {
@@ -129,6 +129,6 @@ it('authorizes server reads before opening a Worlds stream or decrypting snapsho
     expect.anything(),
     expect.anything(),
     '11111111-1111-4111-8111-111111111111',
-    'server:read',
+    'game.satisfactory.worlds.read',
   );
 });

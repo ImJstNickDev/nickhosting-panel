@@ -84,6 +84,8 @@ const auditCategories: Record<string, (typeof activityCategories)[number]> = {
   'server.sftp.access_revoked': 'access',
   'server.sftp.password_revealed': 'access',
   'server.metadata.updated': 'settings',
+  'satisfactory.options.updated': 'settings',
+  'satisfactory.advanced-settings.updated': 'settings',
   'server.minecraft.player.reset': 'settings',
   'minecraft.mods.applied': 'settings',
   'minecraft.mods.preparation_reconciled': 'settings',
@@ -325,7 +327,7 @@ export async function listUnifiedActivity(db: DB, context: AuthContext, input: u
             when modpack.state = 'applied' and modpack.phase <> 'restoring' then 'succeeded'
             when modpack.state = 'apply_queued' then 'queued' else 'running' end
           else job.state end as state,
-        case when operation.action in ('backup','restore') then 'backups' when operation.action in ('configure','minecraft-content') then 'settings' else 'lifecycle' end as category,
+        case when operation.action in ('backup','restore') then 'backups' when operation.action in ('configure','minecraft-content','satisfactory-content') then 'settings' else 'lifecycle' end as category,
         case when operation.plan ? 'scheduleAutomation' or job.idempotency_key like 'schedule_%' then 'schedule' when operation.plan ? 'gatewayAutomation' or operation.plan ? 'gatewayConsole' or job.idempotency_key like 'gateway_wake_%' or job.idempotency_key like 'gateway_sleep_%' then 'system' else 'manual' end as source,
         operation.action, job.actor_id as "actorId", job.subject_id as "subjectId", actor.name as "actorName", actor.username as "actorUsername", subject.name as "subjectName", subject.username as "subjectUsername",
         job.resource_owner_id as "resourceOwnerId", operation.server_id as "serverId", server.name as "serverName",

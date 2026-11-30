@@ -1,3 +1,23 @@
+.sf-storage-lines {
+  margin: 0;
+}
+.sf-storage-lines > div {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--line);
+}
+.sf-storage-lines dd {
+  margin: 0;
+  text-align: end;
+}
+.sf-storage-lines small {
+  display: block;
+  color: var(--muted);
+}
+
 .ficsit-overview > p,
 .ficsit-overview > [role="alert"] {
   margin: 20px 24px;
@@ -49,4 +69,44 @@
   vertical-align: -6px;
   margin-right: 8px;
   color: #a95100;
+}
+
+.sf-diagnostics-preview {
+  overflow: auto;
+  max-height: 16rem;
+  padding: 0.75rem;
+  background: var(--surface);
+}
+.sf-diagnostic-events time {
+  color: var(--muted);
+  font-size: 0.85em;
+}
+.sf-diagnostics-activity {
+  display: inline-block;
+  margin-top: 1rem;
+}
+
+.sf-measured-history {
+  max-height: 20rem;
+  overflow: auto;
+}
+.sf-measured-history table {
+  width: 100%;
+  font-variant-numeric: tabular-nums;
+}
+.sf-measured-history th,
+.sf-measured-history td {
+  text-align: start;
+  padding: 0.35rem 0.5rem;
+}
+
+.sf-overview-updated,
+.sf-overview-shortcuts {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+}
+.sf-overview-shortcuts:empty {
+  display: none;
 }

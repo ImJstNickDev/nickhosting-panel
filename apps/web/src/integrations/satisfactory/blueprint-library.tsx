@@ -15,9 +15,10 @@ import {
   type ServerFile,
   useTransfers,
 } from '../../features/service-contracts.js';
+import { BlueprintActionButton, useBlueprintActions } from './blueprint-actions.js';
 import { BlueprintExport } from './blueprint-export.js';
 import { BlueprintNotes, useBlueprintNotes } from './blueprint-notes.js';
-import { BlueprintPrepare } from './blueprint-prepare.js';
+import { SaveFolderPrepare } from './blueprint-prepare.js';
 import { FicsitHeader } from './ficsit.js';
 import { gameDirectoryExists } from './fileman-location.js';
 
@@ -41,8 +42,12 @@ function BlueprintItems({
   path,
   files,
   canWrite,
+  canDelete,
+  destinations,
 }: {
   canWrite: boolean;
+  canDelete: boolean;
+  destinations: string[];
   serverId: string;
   session: string;
   path: string;
@@ -54,6 +59,7 @@ function BlueprintItems({
     [page, setPage] = useState(0);
   const transfers = useTransfers(serverId);
   const { notes, prefix, changed } = useBlueprintNotes(serverId, session);
+  const operations = useBlueprintActions(serverId, session, destinations, { canWrite, canDelete });
   const pairs = useMemo(() => pairBlueprintFiles(files), [files]);
   const filtered = useMemo(
     () =>
@@ -85,6 +91,7 @@ function BlueprintItems({
           </Link>
         )}
       </div>
+      {operations.render}
       {!filtered.length ? (
         <p role="status">{t(key(search.trim() ? 'noBlueprintMatches' : 'noBlueprints'))}</p>
       ) : (
@@ -160,6 +167,13 @@ function BlueprintItems({
                       blueprintName={item.name}
                       disabled={!transfers.data?.download.available || !!transfers.error}
                     />
+                    {operations.available && (
+                      <BlueprintActionButton
+                        name={item.name}
+                        files={item.files}
+                        onOpen={operations.open}
+                      />
+                    )}
                   </div>
                 )}
               </li>
@@ -251,10 +265,12 @@ export function BlueprintLibrary({
   serverId,
   session,
   canWrite,
+  canDelete,
 }: {
   serverId: string;
   session: string;
   canWrite: boolean;
+  canDelete: boolean;
 }) {
   const t = useT(),
     client = useQueryClient(),
@@ -286,6 +302,23 @@ export function BlueprintLibrary({
     staleTime: 0,
     retry: false,
   });
+  const destinations = useMemo(() => {
+    const folders = sessions.data ?? [];
+    const counts = new Map<string, number>();
+    for (const entry of folders)
+      counts.set(entry.name.toLowerCase(), (counts.get(entry.name.toLowerCase()) ?? 0) + 1);
+    return folders
+      .filter(
+        (entry) =>
+          entry.name !== session &&
+          !entry.is_file &&
+          !entry.is_symlink &&
+          blueprintSessionDirectory(entry.name) &&
+          counts.get(entry.name.toLowerCase()) === 1,
+      )
+      .map((entry) => entry.name)
+      .sort((a, b) => a.localeCompare(b));
+  }, [sessions.data, session]);
   const exists =
     !!path &&
     !!sessions.data?.some((entry) => entry.name === session && !entry.is_file && !entry.is_symlink);
@@ -353,7 +386,7 @@ export function BlueprintLibrary({
           <>
             <p role="status">{t(key(session ? 'noBlueprints' : 'noBlueprintSessions'))}</p>
             {session && path && canWrite && params.get('world') === session && (
-              <BlueprintPrepare serverId={serverId} session={session} onPrepared={refresh} />
+              <SaveFolderPrepare serverId={serverId} session={session} onPrepared={refresh} />
             )}
           </>
         ) : !session || !path ? (
@@ -361,7 +394,9 @@ export function BlueprintLibrary({
         ) : (
           <BlueprintItems
             canWrite={canWrite}
-            key={session}
+            key={JSON.stringify([serverId, session, scope])}
+            canDelete={canDelete}
+            destinations={destinations}
             session={session}
             serverId={serverId}
             path={path}

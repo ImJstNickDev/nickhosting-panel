@@ -3,15 +3,25 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router';
 import { satisfactorySaveTime } from '../../../../../games/satisfactory/src/save-time.js';
-import { satisfactorySaveDirectory } from '../../../../../games/satisfactory/src/world-paths.js';
-import { api } from '../../api/client.js';
+import {
+  type SatisfactoryStartingLocation,
+  satisfactorySaveDirectory,
+  satisfactoryStartingLocations,
+} from '../../../../../games/satisfactory/src/world-paths.js';
+import { api, download } from '../../api/client.js';
 import { useFormat, useLocale, useT } from '../../app/i18n.js';
 import { useUnsavedChanges } from '../../components/navigation-guard.js';
 import { ConfirmDialog, ErrorNotice, Input } from '../../components/ui.js';
 import { IconAction, Pagination, SearchField } from '../../components/workspace-controls.js';
 import type { GameSectionViewProps } from '../../features/game-section-view.js';
+import { fileDirectoryQuery } from '../../features/service-contracts.js';
 import { BlueprintLibrary, blueprintSearch } from './blueprint-library.js';
 import { FicsitHeader, FicsitUpdated } from './ficsit.js';
+import { WorldSaveFiles, worldFilesSearch } from './world-files.js';
+import { WorldModProfile } from './world-mod-profile.js';
+import { type SaveAnnotation, SaveNoteEditor, useSaveAnnotations } from './world-save-note.js';
+import { WorldTestCopy } from './world-test-copy.js';
+import { useWorldTransition } from './world-transition.js';
 import { type WorldSave as Save, useWorldsStream, type WorldSession } from './worlds-stream.js';
 import './worlds.css';
 
@@ -29,18 +39,34 @@ const category = (save: Save) =>
 
 export function SatisfactoryWorldsSection(props: GameSectionViewProps) {
   const [params] = useSearchParams();
-  const session = params.get('blueprints');
-  if (session !== null && props.permissionKeys.includes('files.read')) {
+  const scope = JSON.stringify([
+    props.serverId,
+    fileDirectoryQuery(props.serverId, '').queryKey[3],
+    props.canManage,
+    ...props.permissionKeys,
+  ]);
+  if (params.get('saveFiles') === '1' && props.permissionKeys.includes('files.read')) {
     return (
-      <BlueprintLibrary
-        key={JSON.stringify([props.serverId, session])}
+      <WorldSaveFiles
+        key={scope}
         serverId={props.serverId}
-        session={session}
         canWrite={props.permissionKeys.includes('files.write')}
       />
     );
   }
-  return <WorldSessions {...props} />;
+  const session = params.get('blueprints');
+  if (session !== null && props.permissionKeys.includes('files.read')) {
+    return (
+      <BlueprintLibrary
+        key={JSON.stringify([scope, session])}
+        serverId={props.serverId}
+        session={session}
+        canWrite={props.permissionKeys.includes('files.write')}
+        canDelete={props.permissionKeys.includes('files.delete')}
+      />
+    );
+  }
+  return <WorldSessions key={scope} {...props} />;
 }
 
 function WorldSessions(props: GameSectionViewProps) {
@@ -66,8 +92,8 @@ function WorldSessions(props: GameSectionViewProps) {
     [name, setName] = useState('');
   const [busy, setBusy] = useState(false),
     [error, setError] = useState<unknown>();
-  const [completed, setCompleted] = useState(false),
-    [loadingUntil, setLoadingUntil] = useState(0);
+  const [completed, setCompleted] = useState(false);
+  const [startingLocation, setStartingLocation] = useState<SatisfactoryStartingLocation>('');
   const [retentionBusy, setRetentionBusy] = useState(false),
     [retentionError, setRetentionError] = useState<unknown>();
   const [now, setNow] = useState(Date.now);
@@ -75,16 +101,21 @@ function WorldSessions(props: GameSectionViewProps) {
     const timer = setInterval(() => setNow(Date.now()), 30000);
     return () => clearInterval(timer);
   }, []);
-  useEffect(() => {
-    if (!loadingUntil) return;
-    const timer = setTimeout(() => setLoadingUntil(0), Math.max(0, loadingUntil - Date.now()));
-    return () => clearTimeout(timer);
-  }, [loadingUntil]);
   const lock = useRef(false);
   useUnsavedChanges(Boolean(action && name), busy);
-  const worlds = useWorldsStream(props.serverId, props.runtimeState, loadingUntil > Date.now());
+  const worlds = useWorldsStream(props.serverId, props.runtimeState, false);
+  const transition = useWorldTransition(props.serverId, online, () => {
+    void worlds.refetch();
+  });
+  const changing =
+    transition.observation?.phase === 'requested' || transition.observation?.phase === 'waiting';
+  const retentionKey = [
+    'satisfactory-worlds-retention',
+    props.serverId,
+    fileDirectoryQuery(props.serverId, '').queryKey[3],
+  ] as const;
   const retention = useQuery({
-    queryKey: ['satisfactory-worlds-retention', props.serverId],
+    queryKey: retentionKey,
     queryFn: ({ signal }) => api<Retention>(`${base}/worlds/retention`, { signal }),
   });
   const editable =
@@ -94,7 +125,7 @@ function WorldSessions(props: GameSectionViewProps) {
     !worlds.isFetching &&
     !props.pending &&
     !busy &&
-    !loadingUntil;
+    !changing;
   const sessions = useMemo(
     () =>
       worlds.view.sessions
@@ -105,6 +136,7 @@ function WorldSessions(props: GameSectionViewProps) {
     [worlds.view.sessions, search],
   );
   const selected = worlds.view.sessions.find((session) => session.sessionName === selectedName);
+  const annotations = useSaveAnnotations(props.serverId, selectedName ?? '', Boolean(selected));
   const lastPage = Math.max(0, Math.ceil(sessions.length / 12) - 1),
     currentPage = Math.min(page, lastPage);
   const age = worlds.view.observedAt ? Math.max(0, (now - worlds.view.observedAt) / 1000) : 0;
@@ -125,7 +157,7 @@ function WorldSessions(props: GameSectionViewProps) {
         method: 'PUT',
         body: { sessionName, keep },
       });
-      client.setQueryData(['satisfactory-worlds-retention', props.serverId], result);
+      client.setQueryData(retentionKey, result);
     } catch (cause) {
       setRetentionError(cause);
     } finally {
@@ -148,6 +180,8 @@ function WorldSessions(props: GameSectionViewProps) {
         );
   function choose(next: Action) {
     setAction(next);
+    setStartingLocation('');
+    transition.clear();
     setName('');
     setError(undefined);
     setCompleted(false);
@@ -166,9 +200,14 @@ function WorldSessions(props: GameSectionViewProps) {
             ? { saveName: action.save.saveName, confirm: true }
             : action.kind === 'save'
               ? { saveName: name }
-              : { sessionName: name.trim(), confirm: true },
+              : {
+                  sessionName: name.trim(),
+                  ...(startingLocation ? { startingLocation } : {}),
+                  confirm: true,
+                },
       });
-      if (action.kind !== 'save') setLoadingUntil(Date.now() + 30000);
+      if (action.kind === 'create') transition.start(name.trim());
+      if (action.kind === 'load') transition.start(action.save.sessionName);
       setAction(undefined);
       setName('');
       setCompleted(true);
@@ -254,7 +293,16 @@ function WorldSessions(props: GameSectionViewProps) {
         {!worlds.view.known && !worlds.isFetching && <p>{t(key('unknown'))}</p>}
         {!props.canManage && <p>{t(key('readOnly'))}</p>}
         {props.pending && <p role="status">{t(key('pending'))}</p>}
-        {completed && <p role="status">{t(key(loadingUntil ? 'loadingWorld' : 'completed'))}</p>}
+        {completed && !transition.observation && <p role="status">{t(key('completed'))}</p>}
+        {transition.observation && (
+          <p role="status">
+            {t(key(`transition.${transition.observation.phase}`), {
+              name: transition.observation.session,
+            })}
+          </p>
+        )}
+        {transition.error != null && <ErrorNotice error={transition.error} />}
+        {selected && annotations.error != null && <ErrorNotice error={annotations.error} />}
         {retentionError != null && <ErrorNotice error={retentionError} />}
         {retention.error != null && <ErrorNotice error={retention.error} />}
         {selectedName === null && (worlds.view.known || worlds.view.sessions.length > 0) && (
@@ -310,6 +358,13 @@ function WorldSessions(props: GameSectionViewProps) {
           (selected ? (
             <WorldCard
               key={selected.sessionName}
+              serverId={props.serverId}
+              canExport={props.permissionKeys.includes('files.read')}
+              canCopy={
+                props.permissionKeys.includes('files.read') &&
+                props.permissionKeys.includes('files.write')
+              }
+              annotations={annotations.data}
               session={selected}
               active={worlds.view.sessions.indexOf(selected) === worlds.view.currentSessionIndex}
               historical={worlds.view.source !== 'live' || worlds.view.phase !== 'ready'}
@@ -324,14 +379,27 @@ function WorldSessions(props: GameSectionViewProps) {
           ) : (
             <p role="status">{t(key(worlds.isFetching ? 'refreshing' : 'missingWorld'))}</p>
           ))}
+        {selected &&
+          props.permissionKeys.includes('files.read') &&
+          props.permissionKeys.includes('game.satisfactory.mods.read') && (
+            <WorldModProfile
+              key={`profile:${selected.sessionName}`}
+              session={selected.sessionName}
+              id={props.serverId}
+              manage={props.canManage}
+            />
+          )}
         {props.permissionKeys.includes('files.read') && (
           <details className="satisfactory-worlds-transfers">
             <summary>{t(key('transfers'))}</summary>
-            <Link
-              to={`/servers/${encodeURIComponent(props.serverId)}/files?directory=${encodeURIComponent(satisfactorySaveDirectory)}`}
-            >
-              {t(key('files'))}
-            </Link>
+            <div className="sf-world-files-links">
+              <Link to={worldFilesSearch(params)}>{t('games.satisfactory.worldFiles.title')}</Link>
+              <Link
+                to={`/servers/${encodeURIComponent(props.serverId)}/files?directory=${encodeURIComponent(satisfactorySaveDirectory)}`}
+              >
+                {t(key('files'))}
+              </Link>
+            </div>
             <p>{t(key('filesHint'))}</p>
           </details>
         )}
@@ -350,6 +418,9 @@ function WorldSessions(props: GameSectionViewProps) {
           disabled={worlds.isFetching || busy}
           onClick={() => {
             setCompleted(false);
+            if (online && transition.observation?.phase === 'unconfirmed')
+              transition.start(transition.observation.session);
+            else if (!changing) transition.clear();
             void worlds.refetch();
           }}
         >
@@ -396,7 +467,24 @@ function WorldSessions(props: GameSectionViewProps) {
               />
             )}
             {action.kind !== 'save' && <p>{t(key('safetySave'))}</p>}
-            {action.kind === 'create' && <p>{t(key('createHint'))}</p>}
+            {action.kind === 'create' && (
+              <label>
+                {t(key('startingLocation'))}
+                <select
+                  value={startingLocation}
+                  disabled={busy}
+                  onChange={(e) =>
+                    setStartingLocation(e.target.value as SatisfactoryStartingLocation)
+                  }
+                >
+                  {satisfactoryStartingLocations.map((location, index) => (
+                    <option key={location} value={location}>
+                      {t(key(`location.${index}`))}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
             {action.kind === 'save' && nameExists && <p>{t(key('replaceWarning'))}</p>}
             {error != null && (
               <>
@@ -412,6 +500,10 @@ function WorldSessions(props: GameSectionViewProps) {
 }
 
 function WorldCard({
+  serverId,
+  annotations,
+  canExport,
+  canCopy,
   session,
   active,
   historical,
@@ -426,6 +518,10 @@ function WorldCard({
 }: {
   detail?: boolean;
   open?(): void;
+  serverId?: string;
+  canExport?: boolean;
+  canCopy?: boolean;
+  annotations?: SaveAnnotation[];
   session: WorldSession;
   active: boolean;
   historical: boolean;
@@ -441,6 +537,12 @@ function WorldCard({
   const [search, setSearch] = useState(''),
     [kind, setKind] = useState('all'),
     [page, setPage] = useState(0);
+  const [editNote, setEditNote] = useState<string>(),
+    [copy, setCopy] = useState<string>();
+  const byName = useMemo(
+    () => new Map((annotations ?? []).map((row) => [row.name, row])),
+    [annotations],
+  );
   const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
     if (detail) heading.current?.focus();
@@ -465,14 +567,23 @@ function WorldCard({
   );
   const saves = useMemo(
     () =>
-      sorted.filter(
-        (save) =>
-          (kind === 'all' || category(save) === kind) &&
-          save.saveName.toLocaleLowerCase().includes(search.trim().toLocaleLowerCase()),
-      ),
-    [sorted, kind, search],
+      sorted
+        .filter(
+          (save) =>
+            (kind === 'all' || category(save) === kind) &&
+            (save.saveName + ' ' + (byName.get(save.saveName)?.note ?? ''))
+              .toLocaleLowerCase()
+              .includes(search.trim().toLocaleLowerCase()),
+        )
+        .sort(
+          (a, b) =>
+            Number(byName.get(b.saveName)?.pinned ?? false) -
+            Number(byName.get(a.saveName)?.pinned ?? false),
+        ),
+    [sorted, kind, search, byName],
   );
   const latest = sorted[0],
+    recovery = sorted.find((save) => save.safety),
     lastPage = Math.max(0, Math.ceil(saves.length / 20) - 1),
     currentPage = Math.min(page, lastPage);
   const date = (save: Save) => {
@@ -527,6 +638,12 @@ function WorldCard({
             <dt>{t(key('latestSave'))}</dt>
             <dd>{date(latest)}</dd>
           </div>
+          {detail && recovery && (
+            <div>
+              <dt>{t(key('latestRecovery'))}</dt>
+              <dd>{date(recovery)}</dd>
+            </div>
+          )}
           <div>
             <dt>{t(key('playTime'))}</dt>
             <dd>{t(key('hours'), { value: format.number(latest.playDurationSeconds / 3600) })}</dd>
@@ -574,7 +691,15 @@ function WorldCard({
               {saves.slice(currentPage * 20, (currentPage + 1) * 20).map((save) => (
                 <li key={save.saveName}>
                   <div className="satisfactory-worlds-identity">
-                    <strong>{label(save)}</strong>
+                    <strong>
+                      {label(save)}{' '}
+                      {byName.get(save.saveName)?.pinned && (
+                        <small>{t(key('annotation.pinned'))}</small>
+                      )}
+                    </strong>
+                    {byName.get(save.saveName)?.note && (
+                      <span>{byName.get(save.saveName)?.note}</span>
+                    )}
                     <span className="satisfactory-save-date">{date(save)}</span>
                     <details className="satisfactory-save-technical">
                       <summary>{t(key('details'))}</summary>
@@ -598,6 +723,37 @@ function WorldCard({
                           </dd>
                         </div>
                       </dl>
+                      {serverId && canCopy && (
+                        <button
+                          type="button"
+                          className="secondary"
+                          onClick={() => setCopy(save.saveName)}
+                        >
+                          {t(key('testCopy'))}
+                        </button>
+                      )}
+                      {serverId && canExport && (
+                        <button
+                          type="button"
+                          className="secondary"
+                          onClick={() =>
+                            download(
+                              `/v1/servers/${encodeURIComponent(serverId)}/satisfactory/api/worlds/archive?${new URLSearchParams({ session: session.sessionName, save: save.saveName })}`,
+                            )
+                          }
+                        >
+                          {t(key('worldBundle'))}
+                        </button>
+                      )}
+                      {canManage && serverId && annotations && (
+                        <button
+                          type="button"
+                          className="secondary"
+                          onClick={() => setEditNote(save.saveName)}
+                        >
+                          {t(key('annotation.action'))}
+                        </button>
+                      )}
                       <div className="satisfactory-worlds-meta">
                         {save.isModdedSave && <span>{t(key('modded'))}</span>}
                         {save.isEditedSave && <span>{t(key('edited'))}</span>}
@@ -633,6 +789,19 @@ function WorldCard({
             />
           )}
         </section>
+      )}
+      {copy && serverId && canCopy && (
+        <WorldTestCopy id={serverId} name={copy} onClose={() => setCopy(undefined)} />
+      )}
+      {editNote && serverId && canManage && (
+        <SaveNoteEditor
+          key={editNote}
+          id={serverId}
+          session={session.sessionName}
+          save={editNote}
+          initial={byName.get(editNote)}
+          onClose={() => setEditNote(undefined)}
+        />
       )}
       {detail && retention && (
         <section className="satisfactory-world-retention" aria-label={t(key('retention'))}>

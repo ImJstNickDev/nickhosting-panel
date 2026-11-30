@@ -1,4 +1,28 @@
 const messages: Record<string, [string, string]> = {
+  'option.crashReports': ['Send crash reports', 'Invia segnalazioni di arresto anomalo'],
+  'option.gameplayData': ['Share gameplay data', 'Condividi dati di gioco'],
+  'quality.low': ['Low', 'Bassa'],
+  'quality.medium': ['Medium', 'Media'],
+  'quality.high': ['High', 'Alta'],
+  'quality.ultra': ['Ultra', 'Ultra'],
+  defaultWeather: ['Default weather', 'Meteo predefinito'],
+  lastObservation: ['Last observed {time}', 'Ultima osservazione {time}'],
+  unboundObservation: [
+    'The world was not recorded with these settings.',
+    'Il mondo non è stato registrato insieme a queste impostazioni.',
+  ],
+  changedSinceReview: [
+    'Settings changed on the server. Discard these edits and review the current values.',
+    'Le impostazioni sul server sono cambiate. Annulla le modifiche e controlla i valori correnti.',
+  ],
+  changesToApply: ['Changes to apply', 'Modifiche da applicare'],
+  priorValue: ['Previous value', 'Valore precedente'],
+  newValue: ['New value', 'Nuovo valore'],
+  pendingValue: ['Pending value: {value}', 'Valore in attesa: {value}'],
+  draftOffline: [
+    'This draft stays open here. When the server is online, review and save it.',
+    'La bozza resta aperta qui. Quando il server è online, controllala e salvala.',
+  ],
   enabled: ['Enabled', 'Attivo'],
   disabled: ['Disabled', 'Disattivo'],
   replaceToken: ['Replace API token', 'Sostituisci token API'],

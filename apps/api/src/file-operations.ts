@@ -21,6 +21,7 @@ import {
 } from '@nickhosting/pterodactyl-adapter';
 import {
   assertServerStorageCapacity,
+  authorizeServer,
   getPlatformTransfers,
   parse,
   reserveUploadIngestion,
@@ -54,6 +55,19 @@ const maxEntries = 20_000;
 const maxDepth = 64;
 const maxArchiveBytes = 8 * 1024 ** 3;
 const maxExpandedBytes = 16 * 1024 ** 3;
+
+export {
+  maxArchiveBytes as fileArchiveCompressedLimit,
+  maxExpandedBytes as fileArchiveExpandedLimit,
+};
+export async function fileOperationStageRoot(configured: string) {
+  if (!/^\.\/mountdata\/[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*$/.test(configured))
+    throw new DomainError('configuration_invalid');
+  const base = resolve(configured);
+  await contentStageDirectory(base);
+  if ((await realpath(base)) !== base) throw new DomainError('configuration_invalid');
+  return base;
+}
 const maxCompressionRatio = 500;
 const pathJoin = (...parts: string[]) => parts.filter(Boolean).join('/');
 function clean(value: string, root = false) {
@@ -72,6 +86,7 @@ export interface CopyEntry {
   source: string;
   size: number;
   directory: boolean;
+  inheritModeFrom?: Pick<ServerFile, 'mode' | 'mode_bits' | 'is_file' | 'is_symlink'>;
 }
 
 /** Provider batches are bounded; the complete request is validated before this runs. */
@@ -206,6 +221,7 @@ export async function planFileCopy(
   names: string[],
   destination: string,
   overwrite: string[] = [],
+  destinationName?: string,
 ): Promise<CopyEntry[]> {
   root = clean(root, true);
   destination = clean(destination, true);
@@ -213,8 +229,15 @@ export async function planFileCopy(
   const selected = names.map(child);
   if (new Set(selected.map((name) => name.toLowerCase())).size !== selected.length)
     throw new DomainError('validation_failed');
+  if (
+    destinationName !== undefined &&
+    (selected.length !== 1 || overwrite.length || child(destinationName) !== destinationName)
+  )
+    throw new DomainError('validation_failed');
   const approved = overwrite.map((path) => clean(path));
-  const targetPaths = new Set(selected.map((name) => pathJoin(destination, name)));
+  const targetPaths = new Set(
+    selected.map((name) => pathJoin(destination, destinationName ?? name)),
+  );
   if (new Set(approved).size !== approved.length || approved.some((path) => !targetPaths.has(path)))
     throw new DomainError('validation_failed');
   const approvedTargets = new Set(approved);
@@ -241,7 +264,22 @@ export async function planFileCopy(
     bytes += entry.is_file ? entry.size : 0;
     if (!Number.isSafeInteger(bytes) || bytes > maxExpandedBytes)
       throw new DomainError('validation_failed', 413);
-    entries.push({ path: target, source, size: entry.size, directory: !entry.is_file });
+    entries.push({
+      path: target,
+      source,
+      size: entry.size,
+      directory: !entry.is_file,
+      ...(destinationName
+        ? {
+            inheritModeFrom: {
+              mode: entry.mode,
+              mode_bits: entry.mode_bits,
+              is_file: entry.is_file,
+              is_symlink: entry.is_symlink,
+            },
+          }
+        : {}),
+    });
     if (!entry.is_file) {
       const children = await list(source);
       const seen = new Set<string>();
@@ -259,7 +297,8 @@ export async function planFileCopy(
     if (matches.length !== 1 || matches[0]?.name !== name) throw new DomainError('conflict');
     const selected = matches[0];
     if (!selected) throw new DomainError('conflict');
-    const target = pathJoin(destination, name);
+    if (destinationName && !selected.is_file) throw new DomainError('validation_failed');
+    const target = pathJoin(destination, destinationName ?? name);
     if (approvedTargets.has(target) && (!selected.is_file || selected.is_symlink))
       throw new DomainError('conflict');
     assertCopyDestination(targets, target, selected.is_file, approvedTargets);
@@ -642,7 +681,20 @@ async function stageArchiveEntries(
         void (async () => {
           if (header.type !== 'file' && header.type !== 'directory')
             badArchive('archive_special_file');
-          const path = validate(header.name, header.size ?? 0, header.type === 'directory');
+          // POSIX tar writers may include the archive root and prefix members with ./.
+          if (
+            (header.name === '.' || header.name === './') &&
+            header.type === 'directory' &&
+            !header.size
+          ) {
+            stream.resume();
+            return;
+          }
+          const path = validate(
+            header.name.replace(/^\.\//, ''),
+            header.size ?? 0,
+            header.type === 'directory',
+          );
           if (header.type === 'directory') {
             if (header.size) badArchive('archive_directory');
             if (selected(path)) files.push({ path, size: 0, local: '', directory: true });
@@ -734,8 +786,13 @@ export function registerFileOperationRoutes(
       reason: transfers.upload.reason,
     });
   });
-  async function canWrite(serverId: string, context: Awaited<ReturnType<typeof principal>>) {
+  async function canWrite(
+    serverId: string,
+    context: Awaited<ReturnType<typeof principal>>,
+    requireSourceRead = false,
+  ) {
     const transfers = await getPlatformTransfers(db, context, serverId, env);
+    if (requireSourceRead) await authorizeServer(db, context, serverId, 'files.read');
     if (!transfers.upload.available) {
       if (transfers.upload.reason === 'forbidden') throw new DomainError('forbidden');
       if (transfers.upload.reason === 'conflict') throw new DomainError('conflict');
@@ -756,17 +813,18 @@ export function registerFileOperationRoutes(
             root: z.string(),
             files: z.array(z.string()).min(1).max(maxEntries),
             destination: z.string(),
+            destinationName: z.string().min(1).max(255).optional(),
             overwrite: z.array(z.string()).max(maxEntries).optional(),
           }),
           raw,
         ),
       );
       const context = await timing.measure('copy.principal', () => principal(c)),
-        serverId = c.req.param('id'),
-        service = await timing.measure('copy.management', management);
+        serverId = c.req.param('id');
       const transferLimits = await timing.measure('copy.canWrite', () =>
-        canWrite(serverId, context),
+        canWrite(serverId, context, true),
       );
+      const service = await timing.measure('copy.management', management);
       const release = timing.measureSync('copy.acquireSlot', () => options.acquireUploadSlot());
       try {
         response = await timing.measure('copy.access', () =>
@@ -774,6 +832,18 @@ export function registerFileOperationRoutes(
             context,
             serverId,
             async (id, connection, current, server) => {
+              const authorizeSource = () =>
+                service.authorizeTransfer(
+                  current,
+                  serverId,
+                  false,
+                  connection,
+                  trace.enabled ? timing : undefined,
+                  server,
+                  false,
+                  'files.read',
+                );
+              await timing.measure('copy.authorizePlan', authorizeSource);
               const directories = createFileDirectoryPlan({
                 batch: (paths) => service.fileDirectoryBatch(id, server, paths, c.req.raw.signal),
                 single: (path) => service.adapter.listFiles(id, path),
@@ -791,6 +861,7 @@ export function registerFileOperationRoutes(
                   input.files,
                   input.destination,
                   input.overwrite,
+                  input.destinationName,
                 ),
               );
               const approvedTargets = new Set(input.overwrite ?? []);
@@ -859,7 +930,8 @@ export function registerFileOperationRoutes(
                   // Wings authoritatively opens sources and confines writes; never relist
                   // the same ancestors for each stage or each file.
                   if (entry.directory)
-                    await timing.measure('copy.createDirectory', () => {
+                    await timing.measure('copy.createDirectory', async () => {
+                      await authorizeSource();
                       dispatched = true;
                       return service.adapter.createDirectory(id, root, name);
                     });
@@ -872,15 +944,7 @@ export function registerFileOperationRoutes(
                         service.adapter.downloadFile(id, entry.source, {
                           signal: c.req.raw.signal,
                           authorize: () =>
-                            timing.measure('copy.authorizeDownload', () =>
-                              service.authorizeTransfer(
-                                current,
-                                serverId,
-                                false,
-                                connection,
-                                trace.enabled ? timing : undefined,
-                              ),
-                            ),
+                            timing.measure('copy.authorizeDownload', authorizeSource),
                         }),
                       );
                       try {
@@ -892,6 +956,22 @@ export function registerFileOperationRoutes(
                         await timing.measure('copy.uploadStream', () => {
                           dispatched = true;
                           return service.adapter.uploadFile(id, entry.path, {
+                            ...(input.destinationName
+                              ? {
+                                  inheritModeFrom: entry.inheritModeFrom,
+                                  readDirectory: async (dir: string) => {
+                                    const fresh = await service.adapter.listFiles(id, dir);
+                                    if (
+                                      dir === root &&
+                                      fresh.some(
+                                        (file) => file.name.toLowerCase() === name.toLowerCase(),
+                                      )
+                                    )
+                                      throw new DomainError('file_exists');
+                                    return fresh;
+                                  },
+                                }
+                              : {}),
                             body: download.body,
                             contentLength: entry.size,
                             maxBytes: entry.size,
@@ -982,11 +1062,7 @@ export function registerFileOperationRoutes(
       minimumFreeBytes: values.fileOperationsFreeBytes,
       minimumFreePercent: values.fileOperationsFreePercent,
     };
-    if (!/^\.\/mountdata\/[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*$/.test(configured))
-      throw new DomainError('configuration_invalid');
-    const base = resolve(configured);
-    await contentStageDirectory(base);
-    if ((await realpath(base)) !== base) throw new DomainError('configuration_invalid');
+    const base = await fileOperationStageRoot(configured);
     const release = options.acquireUploadSlot();
     let stage: string | undefined;
     try {

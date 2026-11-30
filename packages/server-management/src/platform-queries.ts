@@ -380,6 +380,7 @@ async function describeServer(
         !['manually_stopped', 'maintenance'].includes(row.intent),
     ),
     capabilities,
+    scheduleActions: trustedGameModules.get(mapping.game_id)?.manifest.scheduleActions ?? [],
     backupPolicy: trustedGameModules.get(mapping.game_id)?.manifest.backupPolicy ?? {
       offline: 'required' as const,
     },
@@ -1083,10 +1084,24 @@ export async function getPlatformJob(db: DB, context: AuthContext, jobId: string
         }
       : {}),
     ...(fileTransfer.success ? { fileTransfer: fileTransfer.data } : {}),
+    ...(typeof operation?.plan.maintenanceSkippedReason === 'string' &&
+    ['maintenance_inactive', 'players_connected', 'occupancy_unknown'].includes(
+      operation.plan.maintenanceSkippedReason,
+    )
+      ? {
+          maintenanceSkippedReason: operation.plan.maintenanceSkippedReason,
+          maintenanceSafetySaveConfirmed: operation.plan.maintenanceSafetySaveConfirmed === true,
+        }
+      : {}),
     backupResult: backupPlan
       ? {
-          state:
-            backupPlan.backupComplete === true
+          ...(backupPlan.backupSkippedReason === 'occupancy_unknown' ||
+          backupPlan.backupSkippedReason === 'players_connected'
+            ? { skipped: backupPlan.backupSkippedReason }
+            : {}),
+          state: backupPlan.backupSkippedReason
+            ? 'skipped'
+            : backupPlan.backupComplete === true
               ? 'succeeded'
               : backupPlan.backupFailed === true
                 ? 'failed'

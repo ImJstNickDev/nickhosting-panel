@@ -30,7 +30,13 @@ import {
 } from './service-contracts.js';
 
 function scheduleReason(reason: string) {
-  return ['schedule_late', 'manual_stop_suppressed'].includes(reason)
+  return [
+    'schedule_late',
+    'manual_stop_suppressed',
+    'maintenance_inactive',
+    'occupancy_unknown',
+    'players_connected',
+  ].includes(reason)
     ? `automation.reason.${reason}`
     : `errors.${reason}`;
 }
@@ -84,6 +90,7 @@ function scheduleBody(schedule: Schedule) {
   return {
     name: schedule.name,
     action: schedule.action,
+    ...(schedule.integrationAction ? { integrationAction: schedule.integrationAction } : {}),
     timing: schedule.timing,
     timeZone: schedule.timeZone,
     enabled: schedule.enabled,
@@ -204,7 +211,13 @@ export function SchedulesSection({ serverId, editable }: { serverId: string; edi
                             />
                             <div>
                               <strong>{schedule.name}</strong>
-                              <span>{t(`service.action.${schedule.action}`)}</span>
+                              <span>
+                                {t(
+                                  server.data?.scheduleActions?.find(
+                                    (item) => item.id === schedule.integrationAction,
+                                  )?.labelKey ?? `service.action.${schedule.action}`,
+                                )}
+                              </span>
                             </div>
                           </div>
                         </td>
@@ -446,6 +459,8 @@ function ScheduleForm({
           ? 'backup'
           : 'start'),
     ),
+    [integrationAction, setIntegrationAction] = useState(schedule?.integrationAction ?? ''),
+    [preset, setPreset] = useState(schedule?.backupOptions?.preset ?? ''),
     [retention, setRetention] = useState(schedule?.retention?.enabled ?? false),
     [zone, setZone] = useState(
       schedule?.timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone,
@@ -470,6 +485,10 @@ function ScheduleForm({
     [minutes, setMinutes] = useState(
       schedule?.timing.kind === 'interval' ? schedule.timing.everySeconds / 60 : 60,
     );
+  const definitions = server.data?.scheduleActions ?? [];
+  const definition = definitions.find((item) => item.id === integrationAction);
+  const protectedPreset =
+    transfers.data?.backups.policy.presets?.find((item) => item.id === preset)?.protected === true;
   const max = Math.max(0, (transfers.data?.backups.limit ?? 0) - 1);
   const offline = transfers.data?.backups.policy.offline ?? 'required';
   const instant = Number.isNaN(new Date(at).getTime()) ? null : new Date(at).toISOString();
@@ -515,13 +534,14 @@ function ScheduleForm({
       success={false}
       onBusyChange={onBusyChange}
       onChange={() => onDirtyChange(true)}
-      submitDisabled={!capabilityActions.includes(action)}
+      submitDisabled={!capabilityActions.includes(action) || (!!integrationAction && !definition)}
       onSubmit={async (data) => {
         await api(`${serverPath(serverId)}/schedules${schedule?.id ? `/${schedule.id}` : ''}`, {
           method: schedule?.id ? 'PUT' : 'POST',
           body: {
             name: text(data, 'name'),
             action,
+            ...(integrationAction ? { integrationAction } : {}),
             enabled: data.has('enabled'),
             timeZone: zone,
             timing,
@@ -531,12 +551,16 @@ function ScheduleForm({
                   backupOptions: {
                     mode: text(data, 'backupMode') || 'auto',
                     ...(text(data, 'backupName') ? { name: text(data, 'backupName') } : {}),
-                    ignored: text(data, 'ignored'),
-                    isLocked: data.has('isLocked'),
+                    ...(preset ? { preset } : { ignored: text(data, 'ignored') }),
+                    isLocked: protectedPreset || data.has('isLocked'),
+                    ...(data.has('whenEmpty') ? { whenEmpty: true } : {}),
                   },
                   retention: {
                     enabled: retention,
                     keepLast: retention ? number(data, 'keepLast') : 7,
+                    ...(retention && number(data, 'minAgeDays') > 0
+                      ? { minAgeDays: number(data, 'minAgeDays') }
+                      : {}),
                   },
                 }
               : {}),
@@ -555,9 +579,21 @@ function ScheduleForm({
       <div className="automation-form-row">
         <Select
           label={t('service.action')}
-          value={action}
-          onChange={(event) => setAction(event.target.value as Schedule['action'])}
+          value={integrationAction || action}
+          onChange={(event) => {
+            const selected = definitions.find((item) => item.id === event.target.value);
+            setIntegrationAction(selected?.id ?? '');
+            setAction(selected?.action ?? (event.target.value as Schedule['action']));
+            if (selected?.action === 'backup') setPreset(selected.preset);
+          }}
         >
+          {definitions
+            .filter((item) => capabilityActions.includes(item.action))
+            .map((item) => (
+              <option key={item.id} value={item.id}>
+                {t(item.labelKey)}
+              </option>
+            ))}
           {capabilityActions.map((value) => (
             <option key={value} value={value}>
               {t(`service.action.${value}`)}
@@ -682,6 +718,21 @@ function ScheduleForm({
       </div>
       {action === 'backup' && (
         <>
+          {Boolean(transfers.data?.backups.policy.presets?.length) && (
+            <Select
+              label={t('backup.contents')}
+              value={definition?.action === 'backup' ? definition.preset : preset}
+              disabled={definition?.action === 'backup'}
+              onChange={(event) => setPreset(event.target.value)}
+            >
+              <option value="">{t('backup.fullContents')}</option>
+              {transfers.data?.backups.policy.presets?.map((item) => (
+                <option key={item.id} value={item.id}>
+                  {t(item.labelKey)}
+                </option>
+              ))}
+            </Select>
+          )}
           <Select
             name="backupMode"
             label={t('backup.serverDuring')}
@@ -691,6 +742,13 @@ function ScheduleForm({
             <option value="offline">{t('backup.offline')}</option>
             {offline !== 'required' && <option value="live">{t('backup.live')}</option>}
           </Select>
+          {transfers.data?.backups?.policy.occupancyCheck && (
+            <Check
+              name="whenEmpty"
+              label={t('backup.whenEmpty')}
+              defaultChecked={schedule?.backupOptions?.whenEmpty}
+            />
+          )}
           <p className="muted">{t('backup.scheduleStopWarning')}</p>
           <details>
             <summary>{t('backup.advanced')}</summary>
@@ -700,15 +758,19 @@ function ScheduleForm({
               defaultValue={schedule?.backupOptions?.name}
               maxLength={191}
             />
-            <Textarea
-              name="ignored"
-              label={t('backup.excluded')}
-              defaultValue={schedule?.backupOptions?.ignored}
-            />
+            {!preset && (
+              <Textarea
+                name="ignored"
+                label={t('backup.excluded')}
+                defaultValue={schedule?.backupOptions?.ignored}
+              />
+            )}
             <Check
               name="isLocked"
               label={t('backup.protect')}
-              defaultChecked={schedule?.backupOptions?.isLocked}
+              key={String(protectedPreset)}
+              disabled={protectedPreset}
+              defaultChecked={protectedPreset || schedule?.backupOptions?.isLocked}
             />
             <Check
               label={t('backup.retention')}
@@ -728,6 +790,14 @@ function ScheduleForm({
                   max={max}
                   required
                   defaultValue={schedule?.retention?.keepLast ?? Math.min(7, max)}
+                />
+                <Input
+                  name="minAgeDays"
+                  label={t('backup.minAgeDays')}
+                  type="number"
+                  min={0}
+                  max={3650}
+                  defaultValue={schedule?.retention?.minAgeDays ?? 0}
                 />
                 <p className="muted">{t('backup.retentionHelp')}</p>
               </>
@@ -771,11 +841,21 @@ function ScheduleOutcomes({ serverId, scheduleId }: { serverId: string; schedule
         result.data.items.map((item) => (
           <div className="automation-history-item" key={item.id}>
             <Time value={item.dueAt} />
-            <Badge value={item.jobState ?? item.status} />
+            <Badge
+              value={item.backupResult?.skipped ? 'skipped' : (item.jobState ?? item.status)}
+            />
             <span>
               {t(item.trigger === 'manual' ? 'automation.manualRun' : 'automation.scheduledRun')}
             </span>
-            {item.reason && <span>{t(scheduleReason(item.reason))}</span>}
+            {item.backupResult?.skipped && (
+              <span>{t(`backup.skip.${item.backupResult.skipped}`)}</span>
+            )}
+            {item.reason && (
+              <span>
+                {t(scheduleReason(item.reason))}
+                {item.maintenanceSafetySaveConfirmed && <> {t('automation.maintenanceSaveKept')}</>}
+              </span>
+            )}
             {item.backupResult?.resume === 'failed' && <span>{t('backup.resumeFailed')}</span>}
             {item.backupResult?.cleanupFailed && <span>{t('backup.cleanupFailed')}</span>}
             {item.backupResult?.retentionFailed && <span>{t('backup.retentionFailed')}</span>}

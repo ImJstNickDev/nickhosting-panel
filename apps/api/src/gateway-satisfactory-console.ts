@@ -38,6 +38,7 @@ import {
 import { readStoppedSatisfactoryCredentials } from '../../../packages/server-management/src/satisfactory-native-credentials.js';
 import { resolveIdleTimeout } from '../../../packages/server-management/src/sleep-policy.js';
 import type { Variables } from './app.js';
+import { satisfactoryConsoleMods } from './satisfactory-console-mods.js';
 
 // biome-ignore lint/suspicious/noControlCharactersInRegex: strip controls from console display values.
 const clean = (value: string) => value.replace(/[\x00-\x1f\x7f]/g, ' ').slice(0, 256);
@@ -164,8 +165,17 @@ export function registerSatisfactoryConsoleApi(
           .map((entry) => `nickhosting ${entry.usage} — ${t(entry.descriptionKey)}`)
           .join('\n'),
       );
-    } else if (parsed.name === 'mods') result = text('gateway.satisfactory.console.mods');
-    else if (parsed.name === 'status') {
+    } else if (parsed.name === 'mods') {
+      const answer = await satisfactoryConsoleMods(
+        db,
+        selected.serverId,
+        parsed.modsAction,
+        parsed.page ?? 1,
+        t,
+        AbortSignal.any([c.req.raw.signal, AbortSignal.timeout(4500)]),
+      );
+      result = reply(answer.text, answer.success);
+    } else if (parsed.name === 'status') {
       const message =
         state.sleepJobId && state.state === 'blocked'
           ? t('gateway.satisfactory.console.stopping')

@@ -70,11 +70,37 @@ a newly emitted duplicate callback from a previous attempt cannot be conclusivel
 distinguished from a current attempt solely from native metadata. Delayed delivery
 of already recorded events is deduplicated and bounded by operation timestamps.
 
+## Satisfactory recovery points
+
+Choose **Backup contents** when creating a backup or editing a backup schedule. Game data includes the dedicated server's SaveGames tree (including native server settings), blueprints, Linux game configuration, mod configuration, and installed mods. Separate presets select world saves, blueprints, game and mod settings, or installed mod files. The settings preset includes INI/mod configuration and regular native `ServerSettings.sav` or `ServerSettings.<port>.sav` files observed directly in SaveGames. **Protected pre-upgrade game data** captures the same game data and locks the recovery point at creation. Its retention protection lasts until an authorized user explicitly unlocks it.
+
+The integration inventories the selected trees while the backend is confirmed stopped. The saved observation includes category counts and sizes, the observed game changelist, and, when available, the managed mod profile revision and installed lockfile versions. Reading the mod profile and lockfile metadata requires the game’s Mods read permission. Backup details are shown only after the provider confirms the archive identity and checksum. The installed Steam binaries and Gateway TLS material are outside these presets.
+
+Click a recovery point's name to inspect its contents. Restoring a preset overwrites matching files from that archive and preserves every other path. The lifecycle worker rejects replace-all for these partial archives. The chosen preset determines its restore scope. Native full-server backups retain their existing restore choices.
+
+**Verify recovery point** checks the selected provider archive in an isolated
+Fileman staging directory. NickPanel verifies the archive checksum, extracts its
+contents within the configured disk limits, compares file counts and byte totals
+to the recorded checkpoint, and reads supported save headers and the recorded mod
+lock when available. It removes the temporary files on completion or cancellation.
+The report distinguishes unsupported formats or headers, a mismatch and a
+successful structural check. The game instance keeps its existing files and power
+state throughout. Launching the restored world in the game is a separate check.
+
 ## Scheduling and retention
 
 Schedules reuse durable jobs, admission and permissions. Backup mode is persisted
-with the schedule. Retention is disabled by default; enabled retention keeps the
-configured number of successful schedule-owned backups, never deleting protected
+with the schedule. Satisfactory can optionally skip backup runs when players are
+connected. For a running backend the integration checks the authenticated native
+player count before preparing the save and again immediately before requesting
+power. An unavailable count also skips the backup. The scheduler records the
+reason and the next occurrence keeps its original cadence.
+
+The Satisfactory integration also declares a scheduled game-data checkpoint and two maintenance actions, **Satisfactory stop when empty** and **Satisfactory restart when empty**. They use the normal schedule calendar, permissions and durable jobs. Maintenance acts on running servers only. A skipped window appears in schedule history with its reason. If a player joins during save preparation, or the final count is unavailable, the server stays online. Schedule history and Activity show when a safety save was already verified before that final check. Checking occupancy leaves the current Gateway generation, server intent and running reservation intact. Confirmed admission rechecks schedule revision and permissions, Gateway generation, manual consent and available restart capacity before power is sent.
+
+Retention is disabled by default; enabled retention keeps the
+configured number of successful schedule-owned backups. An optional minimum age
+protects younger archives as well. Retention skips protected
 or unrelated backups. Cleanup follows successful creation; it never deletes the
 last recovery point merely to make room for an unconfirmed backup.
 
@@ -112,4 +138,4 @@ routine rollback. SFTPGo issue #18 remains an independent release gate.
 - [Native completion, S3 finalization and restore activity](https://github.com/pterodactyl/panel/blob/v1.11.11/app/Http/Controllers/Api/Remote/Backups/BackupStatusController.php).
 - [Activity transaction and subject ordering](https://github.com/pterodactyl/panel/blob/v1.11.11/app/Services/Activity/ActivityLogService.php).
 
-Archive browsing and selective file restoration are not implemented by this change.
+For a partial restore, choose a game-data preset when taking the backup. Its preview shows which groups will be restored over the existing files.

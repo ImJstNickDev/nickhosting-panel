@@ -24,7 +24,7 @@ export function registerSatisfactoryModExternalRoutes(
     if (!input.success) throw new DomainError('validation_failed');
     const actor = await options.principal(c),
       id = c.req.param('id');
-    await authorizeServer(options.db, actor, id, 'server:manage');
+    await authorizeServer(options.db, actor, id, 'game.satisfactory.mods.write');
     const service = await options.management();
     await service.externalOptions.verifyServer(options.db, id);
     return c.json(
@@ -41,7 +41,7 @@ export function registerSatisfactoryModExternalRoutes(
     if (!input.success) throw new DomainError('validation_failed');
     const actor = await options.principal(c),
       id = c.req.param('id');
-    await authorizeServer(options.db, actor, id, 'server:manage');
+    await authorizeServer(options.db, actor, id, 'game.satisfactory.mods.write');
     const service = await options.management();
     await service.externalOptions.verifyServer(options.db, id);
     if (!(await service.lifecycle.confirmInitialInstallationStopped(id, options.db)))

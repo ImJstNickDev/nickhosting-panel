@@ -430,6 +430,38 @@ describe('safe file copy planning', () => {
       ({ '': [file('source', true), file('target', true)], source: sources, target: targets })[
         path
       ] ?? [];
+  it('allows a named same-folder copy of one regular file, preserving source mode and refusing collisions', async () => {
+    const source = { ...file('world.sav'), mode: 'rw-------', mode_bits: '600' };
+    const list = copyListing([], [source]);
+    const plan = await planFileCopy(list, 'source', ['world.sav'], 'source', [], 'test.sav');
+    expect(plan).toMatchObject([
+      {
+        source: 'source/world.sav',
+        path: 'source/test.sav',
+        inheritModeFrom: { mode_bits: '600' },
+      },
+    ]);
+    for (const [names, dest, overwrite] of [
+      [['world.sav'], 'WORLD.sav', []],
+      [['world.sav'], 'test.sav', ['source/test.sav']],
+      [['world.sav'], 'other/test.sav', []],
+      [['world.sav', 'two.sav'], 'test.sav', []],
+    ] as [string[], string, string[]][]) {
+      await expect(
+        planFileCopy(list, 'source', names, 'source', overwrite, dest),
+      ).rejects.toThrow();
+    }
+    await expect(
+      planFileCopy(
+        copyListing([], [file('world', true)]),
+        'source',
+        ['world'],
+        'source',
+        [],
+        'test.sav',
+      ),
+    ).rejects.toThrow();
+  });
   it('allows only the explicitly approved regular-file collision at its exact root-relative path', async () => {
     await expect(planFileCopy(copyListing(), 'source', ['a.txt'], 'target')).rejects.toMatchObject({
       code: 'conflict',

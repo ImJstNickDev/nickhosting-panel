@@ -18,7 +18,12 @@ export function registerSatisfactorySaveRetentionRoutes(
   app.get(path, async (c) => {
     c.header('cache-control', 'no-store');
     const id = c.req.param('id');
-    const server = await authorizeServer(options.db, await options.principal(c), id, 'server:read');
+    const server = await authorizeServer(
+      options.db,
+      await options.principal(c),
+      id,
+      'game.satisfactory.worlds.read',
+    );
     const mapping = await options.db
       .selectFrom('runtime_egg_mappings')
       .select('game_id')

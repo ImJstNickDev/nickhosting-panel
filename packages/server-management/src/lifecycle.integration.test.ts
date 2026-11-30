@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { authSessionId, createLogger, DomainError, type LogRecord } from '@nickhosting/core';
 import { createDatabase, type Database } from '@nickhosting/database';
 import { createTestDatabase } from '@nickhosting/database/testing';
+import { backupPresetIgnored } from '@nickhosting/game-sdk';
 import { commandDigest, enqueueCommand } from '@nickhosting/jobs';
 import {
   type ApplicationServer,
@@ -17,6 +18,7 @@ import {
 import type { Kysely } from 'kysely';
 import { sql } from 'kysely';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { satisfactoryBackupPresets } from '../../../games/satisfactory/src/backup-presets.js';
 import { uploadNotPublished } from '../../pterodactyl-adapter/src/upload-dispatch.js';
 import type { BackendAllocationPool } from './allocation-pool.js';
 import { removeFilemanDirectory } from './fileman-directory.js';
@@ -32,7 +34,9 @@ import {
   recordNativeInstallationCompletion,
   wakeInstallationOperation,
 } from './provider-installation-events.js';
+import { confirmedRecoveryPoints, visibleRecoveryPoints } from './recovery-points.js';
 import { enqueueServerOperation } from './registry.js';
+import { prepareSatisfactoryRecoveryPoint } from './satisfactory-recovery.js';
 import { pendingUploadFixture } from './test-fixtures.js';
 
 let providerSequence = 0;
@@ -6168,4 +6172,191 @@ describe('integration-declared installer retries', () => {
     expect(await f.run()).toBe('failed');
     expect(f.adapter.reinstallWithConfirmation).not.toHaveBeenCalled();
   });
+});
+
+it('checks occupancy before preparation and immediately before sending power for a guarded backup', async () => {
+  for (const [first, second, reason] of [
+    [2, 0, 'players_connected'],
+    [0, 1, 'players_connected'],
+    [null, 0, 'occupancy_unknown'],
+  ] as const) {
+    const f = await fixture('backup', {
+      backupOptions: { whenEmpty: true },
+      scheduleAutomation: { scheduleId: randomUUID() },
+    });
+    f.setState('running');
+    f.options.backupPolicy = async () => ({ offline: 'required', occupancyCheck: true });
+    f.options.confirmAlreadyStopped = async () => false;
+    f.options.observeProcessStart = async () => new Date(f.now().getTime() - 1000).toISOString();
+    f.options.maintenancePlayerCount = vi
+      .fn()
+      .mockResolvedValueOnce(first)
+      .mockResolvedValueOnce(second);
+    const save = vi.fn(async () => {});
+    f.options.prepareGameStop = save;
+    const power = vi.fn();
+    f.adapter.stopWithConfirmation.mockImplementation(async (_id, _name, options) => {
+      await options.beforePower?.();
+      power();
+      return { confirmed: false };
+    });
+    expect(await f.run()).toBe('succeeded');
+    expect((await f.operation()).plan).toMatchObject({ backupSkippedReason: reason });
+    expect(save).toHaveBeenCalledTimes(first === 0 ? 1 : 0);
+    expect(power).not.toHaveBeenCalled();
+    expect(f.adapter.createBackup).not.toHaveBeenCalled();
+    const row = await f.db
+      .selectFrom('managed_servers')
+      .select(['active_operation_id', 'intent'])
+      .where('id', '=', f.serverId)
+      .executeTakeFirstOrThrow();
+    expect(row.active_operation_id).toBeNull();
+    expect(await f.adapter.getResources()).toMatchObject({ current_state: 'running' });
+  }
+});
+it('refuses destructive truncate even when a client forges a restore for a partial game backup', async () => {
+  const id = randomUUID(),
+    f = await fixture('restore', { backupId: id, truncate: true });
+  f.options.backupPolicy = async () => ({
+    offline: 'required',
+    presets: satisfactoryBackupPresets,
+  });
+  const selected = satisfactoryBackupPresets.find((item) => item.id === 'worlds');
+  if (!selected) throw new Error('missing fixture preset');
+  f.backups.push({
+    uuid: id,
+    name: 'recovery',
+    is_successful: true,
+    is_locked: true,
+    ignored_files: backupPresetIgnored(selected.paths).split('\n'),
+    checksum: 'sha256:test',
+    bytes: 52,
+    created_at: f.now().toISOString(),
+    completed_at: f.now().toISOString(),
+  });
+  expect(await f.run()).toBe('waiting');
+  f.tick();
+  expect(await f.run()).toBe('failed');
+  const job = await f.db
+    .selectFrom('operation_jobs')
+    .select('error_code')
+    .where('id', '=', f.jobId)
+    .executeTakeFirstOrThrow();
+  expect(job.error_code).toBe('validation_failed');
+  expect(f.adapter.restoreBackup).not.toHaveBeenCalled();
+  expect(await f.operation()).toMatchObject({ effect_state: 'none' });
+});
+
+it('publishes the observed inventory only against the completed native backup id and checksum', async () => {
+  const selected = satisfactoryBackupPresets.find((item) => item.id === 'worlds');
+  if (!selected) throw new Error('missing test preset');
+  const path = selected.paths[0];
+  if (!path) throw new Error('missing test root');
+  const ignored = backupPresetIgnored(selected.paths);
+  const f = await fixture('backup', { backupOptions: { preset: 'worlds', ignored } });
+  f.setState('offline');
+  f.options.confirmAlreadyStopped = async () =>
+    (await f.adapter.getResources()).current_state === 'offline';
+  f.options.prepareBackup = prepareSatisfactoryRecoveryPoint;
+  const file = `${path}/station.sav`;
+  const parts = file.split('/');
+  f.options.adapter = {
+    ...f.options.adapter,
+    listFiles: async (_id, dir) => {
+      const prefix = dir ? `${dir}/` : '';
+      if (!file.startsWith(prefix)) return [];
+      const name = parts[dir ? dir.split('/').length : 0];
+      if (!name) return [];
+      return [
+        {
+          name,
+          is_file: prefix + name === file,
+          is_symlink: false,
+          mode: '0644',
+          size: 52,
+          mimetype: 'application/octet-stream',
+          created_at: f.now().toISOString(),
+          modified_at: f.now().toISOString(),
+        },
+      ];
+    },
+  };
+  f.options.backupPolicy = async () => ({
+    offline: 'required',
+    presets: satisfactoryBackupPresets,
+  });
+  expect(await f.run()).toBe('waiting');
+  expect((await f.operation()).plan).toMatchObject({
+    satisfactoryCheckpoint: {
+      version: 1,
+      preset: 'worlds',
+      groups: [{ id: 'worlds', files: 1, bytes: 52 }],
+    },
+  });
+  const snapshot = f.backups[0];
+  if (!snapshot) throw new Error('missing fixture backup');
+  expect((await confirmedRecoveryPoints(f.db, f.serverId, [snapshot])).size).toBe(0);
+  f.tick();
+  expect(await f.run()).toBe('succeeded');
+  expect(
+    (await confirmedRecoveryPoints(f.db, f.serverId, [snapshot])).get(snapshot.uuid),
+  ).toMatchObject({ preset: 'worlds' });
+  const server = await f.server();
+  await f.db
+    .insertInto('game_integrations')
+    .values({ id: 'satisfactory', version: '1', manifest: {} })
+    .onConflict((c) => c.column('id').doNothing())
+    .execute();
+  await f.db
+    .updateTable('runtime_egg_mappings')
+    .set({ game_id: 'satisfactory' })
+    .where('id', '=', server.mapping_id)
+    .execute();
+  const user = randomUUID(),
+    context = {
+      actorUserId: user,
+      subjectUserId: user,
+      role: 'user' as const,
+      sessionType: 'regular' as const,
+      ownerElevation: false,
+    };
+  await f.db
+    .insertInto('user')
+    .values({ id: user, name: 'Backup reader', role: 'user', email: user + '@example.com' })
+    .execute();
+  await f.db
+    .insertInto('server_subusers')
+    .values({
+      server_id: f.serverId,
+      user_id: user,
+      created_by: f.ownerId,
+      permission_keys: JSON.stringify(['backups.read']),
+    })
+    .execute();
+  const visible = async () =>
+    (await visibleRecoveryPoints(f.db, context, f.serverId, [snapshot])).get(snapshot.uuid);
+  const filtered = await visible();
+  expect(filtered?.groups.length).toBe(1);
+  for (const key of ['lockedMods', 'modProfileId', 'modRevision'])
+    expect(filtered).not.toHaveProperty(key);
+  await f.db
+    .updateTable('server_subusers')
+    .set({ permission_keys: JSON.stringify(['backups.read', 'game.satisfactory.mods.read']) })
+    .where('server_id', '=', f.serverId)
+    .where('user_id', '=', user)
+    .execute();
+  expect(await visible()).toHaveProperty('lockedMods');
+  await f.db
+    .deleteFrom('server_subusers')
+    .where('server_id', '=', f.serverId)
+    .where('user_id', '=', user)
+    .execute();
+  await expect(visible()).rejects.toMatchObject({ code: 'forbidden' });
+  for (const forged of [
+    { ...snapshot, checksum: 'different' },
+    { ...snapshot, uuid: randomUUID() },
+    { ...snapshot, name: 'renamed' },
+  ]) {
+    expect((await confirmedRecoveryPoints(f.db, f.serverId, [forged])).size).toBe(0);
+  }
 });
