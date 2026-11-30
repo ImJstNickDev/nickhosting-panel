@@ -191,3 +191,138 @@
   border: 0;
   padding: 0;
 }
+
+.sf-blueprint-back,
+.sf-blueprint-files {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+.sf-blueprint-back a,
+.sf-blueprint-identity {
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.sf-blueprint-heading h3 {
+  flex: 1 1 12rem;
+  min-width: 0;
+}
+.sf-blueprint-rows {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  border-top: 1px solid var(--line);
+}
+.sf-blueprint-rows > li {
+  padding: 13px 0;
+  border-bottom: 1px solid var(--line);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+}
+.sf-blueprint-identity > a,
+.sf-blueprint-sessions a {
+  font-weight: 600;
+  color: var(--text);
+  text-decoration: none;
+}
+.sf-blueprint-identity > a:hover,
+.sf-blueprint-sessions a:hover {
+  text-decoration: underline;
+}
+.sf-blueprint-files {
+  margin-top: 4px;
+}
+.sf-blueprint-sessions > li {
+  padding-block: 0;
+}
+.sf-blueprint-rows:not(.sf-blueprint-sessions) > li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+.sf-blueprint-item:only-child {
+  grid-column: 1 / -1;
+}
+.sf-blueprint-rows > li > .actions {
+  flex-wrap: nowrap;
+  gap: 2px;
+}
+.sf-blueprint-sessions a {
+  padding-block: 14px;
+  width: 100%;
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  overflow-wrap: anywhere;
+}
+.sf-blueprint-sessions a span {
+  color: var(--muted);
+}
+
+.sf-blueprint-tools {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.sf-blueprint-tools .workspace-search {
+  flex: 1 1 16rem;
+}
+.sf-blueprint-tools:empty {
+  display: none;
+}
+.sf-blueprint-heading svg {
+  width: 18px;
+  height: 18px;
+}
+
+.sf-blueprint-item {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 12px;
+}
+.sf-blueprint-mark {
+  display: grid;
+  place-items: center;
+  flex: 0 0 36px;
+  height: 40px;
+  border-left: 2px solid var(--ficsit-orange);
+  color: var(--muted);
+  background: var(--surface);
+}
+.sf-blueprint-mark svg {
+  width: 18px;
+  height: 18px;
+}
+
+.sf-blueprint-tag {
+  padding: 0 0.45rem;
+  border: 1px solid var(--border);
+  border-radius: 0.25rem;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 500px) {
+  .sf-blueprint-rows:not(.sf-blueprint-sessions) > li {
+    column-gap: 6px;
+    align-items: start;
+  }
+  .sf-blueprint-item {
+    align-items: start;
+    gap: 8px;
+  }
+  .sf-blueprint-mark {
+    height: 28px;
+    flex-basis: 24px;
+  }
+  .sf-blueprint-files {
+    gap: 4px 8px;
+  }
+}

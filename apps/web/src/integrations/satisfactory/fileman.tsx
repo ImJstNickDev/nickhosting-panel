@@ -8,6 +8,7 @@ import { Tooltip } from '../../components/tooltip.js';
 import { ErrorNotice } from '../../components/ui.js';
 import { useFilemanNavigation } from '../../features/fileman/host.js';
 import { fileDirectoryQuery } from '../../features/service-contracts.js';
+import { BlueprintImport, isBlueprintSessionPath } from './blueprint-import.js';
 import { availableGameDirectories, gameDirectoryExists } from './fileman-location.js';
 import './fileman.css';
 import { comparableSatisfactorySaves, SatisfactorySaveCompare } from './save-compare.js';
@@ -38,9 +39,17 @@ function WorldsLink({ serverId }: { serverId: string }) {
     </Tooltip>
   );
 }
-function Locations({ serverId }: { serverId: string }) {
+function Locations({
+  serverId,
+  path,
+  readOnly,
+}: {
+  serverId: string;
+  path: string;
+  readOnly: boolean;
+}) {
   const t = useT();
-  const { navigateDirectory } = useFilemanNavigation();
+  const { navigateDirectory, viewerIdentity, queueNewFiles } = useFilemanNavigation();
   const pending = useRef<AbortController | undefined>(undefined);
   const [checking, setChecking] = useState(false);
   const [available, setAvailable] = useState<(typeof satisfactoryFileLocations)[number][]>([]);
@@ -157,6 +166,9 @@ function Locations({ serverId }: { serverId: string }) {
         </select>
       </label>
       <WorldsLink serverId={serverId} />
+      {!readOnly && queueNewFiles && isBlueprintSessionPath(path) && (
+        <BlueprintImport key={viewerIdentity} serverId={serverId} path={path} />
+      )}
       {Boolean(error) && <ErrorNotice error={error} />}
     </div>
   );
@@ -202,7 +214,12 @@ export const satisfactoryFilemanExtension = defineTrustedFilemanExtension<ReactN
       mode: 'append',
       when: (context) => context.surface === 'directory',
       render: (context) => (
-        <Locations key={`${context.serverId}:${context.path}`} serverId={context.serverId} />
+        <Locations
+          key={`${context.serverId}:${context.path}`}
+          serverId={context.serverId}
+          path={context.path}
+          readOnly={context.readOnly}
+        />
       ),
     },
     {

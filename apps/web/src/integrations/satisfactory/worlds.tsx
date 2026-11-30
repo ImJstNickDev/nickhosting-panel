@@ -1,3 +1,4 @@
+import { blueprintSessionDirectory } from '@nickhosting/satisfactory/ui';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router';
@@ -9,6 +10,7 @@ import { useUnsavedChanges } from '../../components/navigation-guard.js';
 import { ConfirmDialog, ErrorNotice, Input } from '../../components/ui.js';
 import { IconAction, Pagination, SearchField } from '../../components/workspace-controls.js';
 import type { GameSectionViewProps } from '../../features/game-section-view.js';
+import { BlueprintLibrary, blueprintSearch } from './blueprint-library.js';
 import { FicsitHeader, FicsitUpdated } from './ficsit.js';
 import { type WorldSave as Save, useWorldsStream, type WorldSession } from './worlds-stream.js';
 import './worlds.css';
@@ -26,6 +28,22 @@ const category = (save: Save) =>
   save.safety ? 'safety' : /(?:^|_)autosave(?:_\d+)?$/i.test(save.saveName) ? 'autosave' : 'manual';
 
 export function SatisfactoryWorldsSection(props: GameSectionViewProps) {
+  const [params] = useSearchParams();
+  const session = params.get('blueprints');
+  if (session !== null && props.permissionKeys.includes('files.read')) {
+    return (
+      <BlueprintLibrary
+        key={JSON.stringify([props.serverId, session])}
+        serverId={props.serverId}
+        session={session}
+        canWrite={props.permissionKeys.includes('files.write')}
+      />
+    );
+  }
+  return <WorldSessions {...props} />;
+}
+
+function WorldSessions(props: GameSectionViewProps) {
   const t = useT(),
     format = useFormat(),
     client = useQueryClient();
@@ -192,6 +210,16 @@ export function SatisfactoryWorldsSection(props: GameSectionViewProps) {
             </button>
           )}
           <div className="actions">
+            {props.permissionKeys.includes('files.read') &&
+              (selectedName === null ||
+                (selected && blueprintSessionDirectory(selected.sessionName))) && (
+                <Link
+                  className="button secondary"
+                  to={blueprintSearch(params, selected?.sessionName ?? '')}
+                >
+                  {t(key('blueprintLibrary'))}
+                </Link>
+              )}
             {props.canManage && (
               <>
                 {(selectedName === null ||

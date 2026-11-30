@@ -1,0 +1,10 @@
+.satisfactory-blueprint-viewer h3 {
+  overflow-wrap: anywhere;
+}
+.satisfactory-blueprint-viewer dd small {
+  color: var(--muted);
+  white-space: nowrap;
+}
+.satisfactory-blueprint-viewer dd + dd {
+  margin-top: 0.35rem;
+}

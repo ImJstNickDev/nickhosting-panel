@@ -45,6 +45,7 @@ import { registerProfilePhotoRoutes } from './profile-photo.js';
 import { PROVIDER_EVENTS_PATH, receiveProviderEvent } from './provider-events.js';
 import { registerSatisfactoryRoutes } from './satisfactory.js';
 import { registerSatisfactoryApiRoutes } from './satisfactory-api.js';
+import { registerSatisfactoryBlueprintRoutes } from './satisfactory-blueprints.js';
 import { registerSatisfactoryModRoutes } from './satisfactory-mods.js';
 import { registerSatisfactoryOverviewRoutes } from './satisfactory-overview.js';
 import { registerSatisfactorySaveRetentionRoutes } from './satisfactory-save-retention.js';
@@ -646,6 +647,7 @@ export function createApp(options: Options) {
     http: options.minecraftContentHttp,
   });
   registerSatisfactoryRoutes(app, { db, principal });
+  registerSatisfactoryBlueprintRoutes(app, { principal, management: options.management });
   registerSatisfactoryOverviewRoutes(app, { db, codec: options.codec, principal });
   registerSatisfactoryApiRoutes(app, { db, codec: options.codec, principal });
   registerSatisfactorySaveRetentionRoutes(app, { db, principal, env: options.env });

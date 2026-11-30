@@ -2,6 +2,7 @@ import type { GameViewerHost, GameViewerProps } from '@nickhosting/game-sdk/ui';
 import { type ComponentType, useEffect, useRef, useState } from 'react';
 import { queryClient } from '../../api/client.js';
 import { useLocale, useT } from '../../app/i18n.js';
+import { fileDirectoryQuery } from '../service-contracts.js';
 import { readViewerBytes, viewerPath } from './core/access.js';
 import { trimArchivePages } from './core/archive-memory.js';
 import { archiveQuery } from './core/archive-query.js';
@@ -52,6 +53,9 @@ export function createGameViewerHost(options: {
 }): { host: GameViewerHost; dispose(): void } {
   const lifetime = new AbortController();
   const source = gameViewerArchiveSource(options.source);
+  const currentIdentity = () =>
+    JSON.stringify(fileDirectoryQuery(options.serverId, '').queryKey[3]);
+  const sessionIdentity = currentIdentity();
   const signalFor = (signal: AbortSignal) => {
     const combined = AbortSignal.any([lifetime.signal, signal]);
     combined.throwIfAborted();
@@ -60,7 +64,30 @@ export function createGameViewerHost(options: {
   return {
     host: {
       ...(!options.source.entry && !options.source.archives?.length
-        ? { log: createLogSession(options.serverId, options.source, lifetime.signal) }
+        ? {
+            log: createLogSession(options.serverId, options.source, lifetime.signal),
+            async listSiblingFiles(signal: AbortSignal) {
+              const combined = signalFor(signal);
+              const checkIdentity = () => {
+                if (currentIdentity() !== sessionIdentity)
+                  throw new DOMException('Session changed', 'AbortError');
+                combined.throwIfAborted();
+              };
+              checkIdentity();
+              const directory = options.source.path.split('/').slice(0, -1).join('/');
+              const query = fileDirectoryQuery(options.serverId, directory, {
+                prepareDownloads: false,
+              });
+              const files = await waitFor(
+                queryClient.fetchQuery({ ...query, staleTime: 0 }),
+                combined,
+              );
+              checkIdentity();
+              return files
+                .filter((file) => file.is_file && !file.is_symlink)
+                .map(({ name, size }) => ({ name, size }));
+            },
+          }
         : {}),
       t: options.t,
       locale: options.locale,

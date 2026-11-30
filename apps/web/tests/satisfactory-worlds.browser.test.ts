@@ -581,3 +581,169 @@ it('formats native save timestamps and orders mixed native and ISO saves chronol
   await check(page.getByRole('dialog')).toContainText('Newer ISO');
   await context.close();
 });
+
+it('browses blueprint sessions offline with paired file links, access checks and recoverable listing errors', async () => {
+  const context = await browser.newContext({ viewport: { width: 1100, height: 900 } });
+  try {
+    const page = await context.newPage();
+    page.setDefaultTimeout(15_000);
+    const browserErrors: string[] = [];
+    page.on('pageerror', (failure) => browserErrors.push(failure.message));
+    const root = '.config/Epic/FactoryGame/Saved/SaveGames/blueprints';
+    const name = 'Northern factory';
+    const session = `${root}/${name}`;
+    const paths: string[] = [];
+    let denied = false;
+    const entry = (name: string, is_file = false, is_symlink = false) => ({
+      name,
+      is_file,
+      is_symlink,
+      size: is_file ? 23456 : 0,
+      mode: '755',
+      mimetype: 'application/octet-stream',
+      created_at: '2026-01-01',
+      modified_at: '2026-01-02',
+    });
+    const data = [
+      entry('Copper bus.sbp', true),
+      entry('Copper bus.sbpcfg', true),
+      entry('Foundry.sbp', true),
+      entry('Rail junction.sbp', true),
+      entry('Overflow manifold.sbp', true),
+      entry('Archived layout.sbpcfg', true),
+      entry('hidden.sbp', true, true),
+    ];
+    await page.route('**/v1/**', async (route) => {
+      const url = new URL(route.request().url()),
+        path = url.searchParams.get('path') ?? '';
+      if (url.pathname === '/v1/web/session') {
+        const actor = {
+          id: 'pioneer',
+          name: 'Pioneer',
+          email: 'pioneer@example.test',
+          emailVerified: true,
+          locale: 'en',
+          role: 'owner',
+          twoFactorEnabled: true,
+        };
+        return route.fulfill({
+          json: {
+            context: {
+              actorUserId: actor.id,
+              subjectUserId: actor.id,
+              role: 'owner',
+              sessionType: 'regular',
+              ownerElevation: false,
+            },
+            actor,
+            subject: actor,
+          },
+        });
+      }
+      if (url.pathname.endsWith('/files')) {
+        paths.push(path);
+        if (path === session && denied)
+          return route.fulfill({
+            status: 403,
+            json: { error: { code: 'forbidden', messageKey: 'errors.forbidden' } },
+          });
+        let result =
+          path === root
+            ? [entry(name), entry('Empty session'), entry('Secret link', false, true)]
+            : path === session
+              ? data
+              : [];
+        if (path === '' || root.startsWith(`${path}/`)) {
+          const segment = root.slice(path ? path.length + 1 : 0).split('/')[0];
+          if (segment) result = [entry(segment)];
+        }
+        return route.fulfill({ json: result });
+      }
+      if (url.pathname.endsWith('/transfers'))
+        return route.fulfill({
+          json: { upload: { available: true }, download: { available: true } },
+        });
+      if (url.pathname.endsWith('/retention')) return route.fulfill({ json: retention });
+      if (url.pathname.endsWith('/worlds/stream'))
+        return route.fulfill(streamBody(example, 'offline', 'cache'));
+      return route.fulfill({ status: 404, json: {} });
+    });
+    await page.goto(`${origin}satisfactory-worlds-fixture?signedin&offline`);
+    await page.getByRole('link', { name: 'Blueprint library' }).click();
+    await check(page.getByRole('link', { name: 'Northern factory' })).toBeVisible();
+    await check(page.getByText('Secret link')).toHaveCount(0);
+    expect(paths).not.toContain(session);
+    await page.getByRole('link', { name: 'Northern factory' }).click();
+    await check(page.getByRole('link', { name: 'Copper bus', exact: true })).toHaveAttribute(
+      'href',
+      /directory=.*blueprints%2FNorthern\+factory&file=Copper\+bus.sbp$/,
+    );
+    await check(page.getByRole('link', { name: 'Configuration', exact: true })).toHaveAttribute(
+      'href',
+      /file=Copper\+bus.sbpcfg$/,
+    );
+    await check(page.getByText('Configuration file only')).toBeVisible();
+    await check(page.locator('[href*="blueprintImport=1"]')).toHaveCount(1);
+    await check(page.getByText('hidden.sbp')).toHaveCount(0);
+    const notes = page.getByRole('button', { name: 'Notes for Copper bus', exact: true });
+    await notes.click();
+    await page.getByLabel('Note', { exact: true }).fill('Feeds copper sheets to sheet line B.');
+    await page.getByLabel('Tags', { exact: true }).fill('sheet-line, bus');
+    await page
+      .getByRole('dialog')
+      .getByRole('button', { name: 'Save changes', exact: true })
+      .click();
+    await check(page.getByRole('dialog')).toBeHidden();
+    await notes.click();
+    await check(page.getByLabel('Note', { exact: true })).toHaveValue(
+      'Feeds copper sheets to sheet line B.',
+    );
+    await check(page.getByLabel('Tags', { exact: true })).toHaveValue('sheet-line, bus');
+    await page.getByRole('dialog').getByRole('button', { name: 'Cancel', exact: true }).click();
+    await page.getByLabel('Search blueprints').fill('sheet-line');
+    await check(page.getByRole('link', { name: 'Copper bus', exact: true })).toBeVisible();
+    await check(page.getByRole('link', { name: 'Foundry', exact: true })).toHaveCount(0);
+    await page.getByLabel('Search blueprints').fill('');
+    await page.screenshot({
+      path: `${shots}/satisfactory-blueprints-desktop-en.png`,
+      fullPage: true,
+    });
+    expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
+    await page.getByLabel('Search blueprints').fill('zz');
+    await check(page.getByRole('status')).toContainText('No matching blueprints');
+    denied = true;
+    await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+    await check(page.getByRole('alert')).toBeVisible();
+    await check(page.locator('[href*="file="]')).toHaveCount(0);
+    denied = false;
+    await page.getByRole('button', { name: 'Try again' }).click();
+    await check(page.getByRole('link', { name: 'Copper bus', exact: true })).toBeVisible();
+    await page.getByRole('link', { name: 'Blueprint library' }).click();
+    await page.getByRole('link', { name: 'Empty session' }).click();
+    await check(page.getByRole('status')).toContainText('No blueprints in this session');
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.evaluate(() => localStorage.setItem('nh.locale', 'it'));
+    await page.goto(
+      `${origin}satisfactory-worlds-fixture?signedin&offline&readonly&blueprints=Northern+factory`,
+    );
+    await check(page.getByLabel('Cerca blueprint')).toBeVisible();
+    await check(page.locator('[href*="blueprintImport=1"]')).toHaveCount(0);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(
+      true,
+    );
+    await page.screenshot({
+      path: `${shots}/satisfactory-blueprints-mobile-it.png`,
+      fullPage: true,
+    });
+    const before = paths.length;
+    await page.goto(
+      `${origin}satisfactory-worlds-fixture?signedin&offline&nofiles&blueprints=Northern+factory`,
+    );
+    await check(page.getByRole('heading', { name: 'Northern factory' })).toBeVisible();
+    await check(page.getByLabel('Cerca blueprint')).toHaveCount(0);
+    expect(paths.length).toBe(before);
+    expect(browserErrors).toEqual([]);
+  } finally {
+    await context.close();
+  }
+});

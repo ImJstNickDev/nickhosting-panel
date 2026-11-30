@@ -42,6 +42,8 @@ export interface GameViewerLogSession {
 export interface GameViewerHost {
   /** Selected physical file only. Host owns lease and releases it when disposed. */
   log?: GameViewerLogSession;
+  /** Metadata of regular files in the selected physical directory. No path argument or read access. */
+  listSiblingFiles?(signal: AbortSignal): Promise<readonly { name: string; size: number }[]>;
   locale?: string;
   /** Bounded prefix of the selected source; no arbitrary filesystem authority.
    * Shared metadata bytes are read-only: compiled viewers must not mutate them. */

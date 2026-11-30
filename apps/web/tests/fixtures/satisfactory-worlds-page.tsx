@@ -9,6 +9,11 @@ import { SatisfactoryOverviewSection } from '../../src/integrations/satisfactory
 import { SatisfactoryWorldsSection } from '../../src/integrations/satisfactory/worlds.js';
 import '../../src/app/style.css';
 
+// The normal server shell resolves the signed-in identity before mounting Worlds.
+if (new URLSearchParams(location.search).has('signedin')) {
+  const identity = await fetch('/v1/web/session').then((response) => response.json());
+  queryClient.setQueryData(['session'], identity);
+}
 const Section = location.search.includes('overview')
   ? SatisfactoryOverviewSection
   : SatisfactoryWorldsSection;
@@ -35,7 +40,13 @@ function FixtureSection() {
       serverName="Satisfactory"
       runtimeState={runtimeState}
       canManage={!location.search.includes('readonly')}
-      permissionKeys={['server:manage', 'console.power', 'files.read']}
+      permissionKeys={
+        location.search.includes('nofiles')
+          ? []
+          : location.search.includes('readonly')
+            ? ['files.read']
+            : ['server:manage', 'console.power', 'files.read', 'files.write']
+      }
       pending={pending}
       onAccepted={(jobId) => {
         document.body.dataset.job = jobId;

@@ -1,0 +1,25 @@
+.sf-blueprint-import {
+  width: min(32rem, calc(100vw - 2rem));
+}
+.sf-blueprint-import-list {
+  list-style: none;
+  padding: 0;
+  margin: 0.75rem 0;
+  max-height: 45dvh;
+  overflow: auto;
+}
+.sf-blueprint-import-list li {
+  padding: 0.65rem 0;
+  border-top: 1px solid var(--line);
+}
+.sf-blueprint-import-list label {
+  display: grid;
+  gap: 0.3rem;
+}
+.sf-blueprint-import-list small,
+.sf-blueprint-import-list p {
+  overflow-wrap: anywhere;
+}
+.sf-blueprint-import-list p {
+  margin: 0.25rem 0 0;
+}

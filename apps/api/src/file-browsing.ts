@@ -19,6 +19,7 @@ import type { Hono } from 'hono';
 import { ZipFile } from 'yazl';
 import { z } from 'zod';
 import type { Variables } from './app.js';
+import { fileAttachment } from './file-disposition.js';
 import type { ServerRouteOptions } from './servers.js';
 
 export const editorMaxBytes = FILE_EDITOR_MAX_BYTES;
@@ -60,11 +61,14 @@ export interface ArchiveEntry {
   name: string;
   file: ServerFile;
 }
+/** A domain selection resolves names against the same directory snapshot used for the archive. */
+type ArchiveNames = string[] | ((listing: readonly ServerFile[]) => string[]);
+
 export async function collectArchiveEntries(
   adapter: PterodactylAdapter,
   id: string,
   root: string,
-  names: string[],
+  names: ArchiveNames,
   authorize: () => Promise<void>,
   signal?: AbortSignal,
 ): Promise<ArchiveEntry[]> {
@@ -75,11 +79,12 @@ export async function collectArchiveEntries(
   }
   const entries: ArchiveEntry[] = [];
   const seen = new Set<string>();
-  const visit = async (directory: string, selected?: string[], depth = 0): Promise<void> => {
+  const visit = async (directory: string, selection?: ArchiveNames, depth = 0): Promise<void> => {
     if (signal?.aborted) throw new DomainError('integration_unavailable');
     if (depth > 64) throw new DomainError('validation_failed');
     await authorize();
     const listing = await adapter.listFiles(id, directory);
+    const selected = typeof selection === 'function' ? selection(listing) : selection;
     const files = selected
       ? selected.map((name) => {
           if (path(name).includes('/')) throw new DomainError('validation_failed');
@@ -376,7 +381,8 @@ export async function downloadServerArchive(
   selection: {
     root: string;
     requestedAt?: Date;
-    files: string[];
+    files: ArchiveNames;
+    filename?: string;
     signal?: AbortSignal;
     permission?: string;
     validate?: Parameters<ManagementRuntime['access']>[3];
@@ -462,7 +468,9 @@ export async function downloadServerArchive(
   return new Response(stream, {
     headers: {
       'content-type': 'application/zip',
-      'content-disposition': `attachment; filename="${filename}"`,
+      'content-disposition': selection.filename
+        ? fileAttachment(selection.filename)
+        : `attachment; filename="${filename}"`,
       'cache-control': 'no-store',
       'x-content-type-options': 'nosniff',
     },

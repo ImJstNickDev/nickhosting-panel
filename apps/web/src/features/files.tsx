@@ -14,7 +14,7 @@ import {
   useRef,
   useState,
 } from 'react';
-import { useLocation } from 'react-router';
+import { useLocation, useNavigate } from 'react-router';
 import { fileEditorAvailability } from '../../../../packages/core/src/file-content.js';
 import { ApiError, api, apiError, download, queryClient, upload } from '../api/client.js';
 import { useFormat, useT } from '../app/i18n.js';
@@ -193,6 +193,7 @@ function FilesWorkspace({ serverId }: { serverId: string }) {
   );
   const saves = useFileSaveRecords(saveScope);
   const location = useLocation();
+  const replaceLocation = useNavigate();
   const [sftpOpen, setSftpOpen] = useState(
     () => new URLSearchParams(location.search).get('sftp') === 'open',
   );
@@ -215,7 +216,9 @@ function FilesWorkspace({ serverId }: { serverId: string }) {
   const reloadViewer = useMemo(() => readViewerBookmark(viewerKey), [viewerKey]);
   const restoreAttempt = useRef<string | undefined>(undefined);
   const [restoredViewerKey, setRestoredViewerKey] = useState<string>();
-  const requestedDirectory = new URLSearchParams(location.search).get('directory');
+  const searchParams = new URLSearchParams(location.search);
+  const requestedDirectory = searchParams.get('directory');
+  const requestedFile = searchParams.get('file');
   const readDirectory = (key: string | undefined) => {
     if (requestedDirectory !== null) {
       const normalized = normalizeFilePath(requestedDirectory);
@@ -1053,46 +1056,89 @@ function FilesWorkspace({ serverId }: { serverId: string }) {
     (entry: ServerFile, folder: string, choice?: ViewerId, autoDecodeCompressed?: boolean) =>
       open(entry, folder, choice, autoDecodeCompressed),
   );
+  const consumeFileLink = useEffectEvent(() => {
+    const params = new URLSearchParams(location.search);
+    if (!params.has('file')) return;
+    params.delete('file');
+    params.delete('directory');
+    void replaceLocation(
+      { pathname: location.pathname, search: params.toString(), hash: location.hash },
+      { replace: true, state: location.state, preventScrollReset: true },
+    );
+  });
   useEffect(() => {
     if (!viewerKey || restoreAttempt.current === viewerKey) return;
     // Explicit save recovery/navigation wins over a reload bookmark.
-    if (!reloadViewer || mode || location.state?.fileSaveId) {
+    if ((!reloadViewer && requestedFile === null) || mode || location.state?.fileSaveId) {
       restoreAttempt.current = viewerKey;
       setRestoredViewerKey(viewerKey);
       return;
     }
-    const separator = reloadViewer.path.lastIndexOf('/');
-    const folder = separator < 0 ? '' : reloadViewer.path.slice(0, separator);
-    if (folder !== directory) {
+    const explicit = requestedFile !== null;
+    const validLink =
+      requestedDirectory !== null &&
+      normalizeFilePath(requestedDirectory) === requestedDirectory &&
+      !!requestedFile &&
+      !requestedFile.includes('/') &&
+      normalizeFilePath(requestedFile) === requestedFile;
+    const path = explicit
+      ? validLink
+        ? join(requestedDirectory, requestedFile)
+        : ''
+      : (reloadViewer?.path ?? '');
+    const folder = path.split('/').slice(0, -1).join('/');
+    if (!path || folder !== directory) {
       restoreAttempt.current = viewerKey;
       setRestoredViewerKey(viewerKey);
+      consumeFileLink();
+      if (explicit && !validLink) setError({ messageKey: 'file.invalidPath' });
       return;
     }
-    if (!server.data || (!files.data && !files.error) || files.isPlaceholderData) return;
+    if (
+      !server.data ||
+      (!files.data && !files.error) ||
+      files.isPlaceholderData ||
+      (explicit && files.isFetching)
+    )
+      return;
     restoreAttempt.current = viewerKey;
-    const entry = files.data?.find(
-      (item) =>
-        item.is_file && !item.is_symlink && join(directory, item.name) === reloadViewer.path,
-    );
+    consumeFileLink();
+    const entry =
+      !files.error &&
+      files.data?.find(
+        (item) => item.is_file && !item.is_symlink && join(directory, item.name) === path,
+      );
     if (!entry) {
+      if (explicit && !files.error) setError({ messageKey: 'errors.not_found' });
       setRestoredViewerKey(viewerKey);
       return;
     }
     const source = {
-      path: reloadViewer.path,
+      path,
       name: entry.name,
       size: entry.size,
       gameId: server.data.gameId,
     };
-    const choice = selectableViewers(source).some((item) => item.id === reloadViewer.viewerId)
-      ? reloadViewer.viewerId
-      : undefined;
-    void reopenViewer(entry, directory, choice, reloadViewer.autoDecodeCompressed).finally(() => {
+    const choice =
+      !explicit &&
+      reloadViewer &&
+      selectableViewers(source).some((item) => item.id === reloadViewer.viewerId)
+        ? reloadViewer.viewerId
+        : undefined;
+    void reopenViewer(
+      entry,
+      directory,
+      choice,
+      explicit ? undefined : reloadViewer?.autoDecodeCompressed,
+    ).finally(() => {
       if (mounted.current) setRestoredViewerKey(viewerKey);
     });
   }, [
     viewerKey,
     reloadViewer,
+    requestedFile,
+    requestedDirectory,
+    files.isFetching,
     directory,
     files.data,
     files.error,
@@ -1977,6 +2023,31 @@ function FilesWorkspace({ serverId }: { serverId: string }) {
       }}
       extensions={gameFilemanExtensions}
       navigateDirectory={navigate}
+      queueNewFiles={
+        canMutate && uploadAvailable && !displaying
+          ? (target, entries) => {
+              if (
+                target !== directory ||
+                !entries.length ||
+                entries.some(({ name }) => !validFilename(name))
+              )
+                throw { messageKey: 'file.invalidPath' };
+              if (
+                folderPreparation.current ||
+                mutationRunning.current ||
+                transferFlow.active ||
+                uploadRunning.current ||
+                uploadQueue.current.length
+              )
+                throw { messageKey: 'file.waitUploads' };
+              queueUploads(
+                entries.map((entry) => entry.file),
+                target,
+                entries.map((entry) => join(target, entry.name)),
+              );
+            }
+          : undefined
+      }
       viewerIdentity={viewerIdentity}
       sections={server.data ? availableGameSections(server.data).map((section) => section.id) : []}
     >

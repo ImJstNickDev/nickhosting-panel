@@ -1,4 +1,34 @@
 export const satisfactoryWorldsMessages: Record<string, [string, string]> = {
+  'games.satisfactory.worlds.blueprintLibrary': ['Blueprint library', 'Libreria blueprint'],
+  'games.satisfactory.worlds.blueprintNavigation': [
+    'Blueprint navigation',
+    'Navigazione blueprint',
+  ],
+  'games.satisfactory.worlds.blueprintFolder': ['Open folder in Files', 'Apri cartella in File'],
+  'games.satisfactory.worlds.blueprintConfig': ['Configuration', 'Configurazione'],
+  'games.satisfactory.worlds.blueprintConfigOnly': [
+    'Configuration file only',
+    'Solo file di configurazione',
+  ],
+  'games.satisfactory.worlds.searchBlueprints': ['Search blueprints', 'Cerca blueprint'],
+  'games.satisfactory.worlds.searchBlueprintSessions': ['Search sessions', 'Cerca sessioni'],
+  'games.satisfactory.worlds.noSessionMatches': [
+    'No matching sessions.',
+    'Nessuna sessione trovata.',
+  ],
+  'games.satisfactory.worlds.noBlueprintMatches': [
+    'No matching blueprints.',
+    'Nessun blueprint trovato.',
+  ],
+  'games.satisfactory.worlds.noBlueprints': [
+    'No blueprints in this session.',
+    'Questa sessione non contiene blueprint.',
+  ],
+  'games.satisfactory.worlds.noBlueprintSessions': [
+    'No blueprint folders yet. Saving a blueprint in the game creates a folder for its session.',
+    'Nessuna cartella blueprint. Salvando un blueprint nel gioco viene creata la cartella della sessione.',
+  ],
+  'games.satisfactory.worlds.blueprintPages': ['Blueprint pages', 'Pagine dei blueprint'],
   'games.satisfactory.worlds.files': [
     'Upload or download save files',
     'Carica o scarica file di salvataggio',

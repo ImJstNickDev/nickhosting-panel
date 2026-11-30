@@ -1,3 +1,4 @@
+import { blueprintViewerCatalogs } from '../viewers/blueprint-catalog.js';
 import { diagnosticViewerCatalog } from '../viewers/diagnostic-catalog.js';
 import { satisfactoryLogCatalogs } from '../viewers/log-catalog.js';
 
@@ -30,6 +31,22 @@ import { satisfactorySettingsCatalogs } from './settings-catalog.js';
 
 const prefix = 'games.satisfactory.';
 const translations: Record<string, [string, string]> = {
+  'blueprintNotes.title': ['Notes for {name}', 'Note per {name}'],
+  'blueprintNotes.note': ['Note', 'Nota'],
+  'blueprintNotes.tags': ['Tags', 'Etichette'],
+  'blueprintNotes.tagsHint': ['Separate tags with commas.', 'Separa le etichette con una virgola.'],
+  'blueprintNotes.local': [
+    'Saved in this browser for your account.',
+    'Salvate in questo browser per il tuo account.',
+  ],
+  'blueprintNotes.storage': [
+    'Browser storage is unavailable or the note could not be read.',
+    'La memoria del browser non è disponibile o non è stato possibile leggere la nota.',
+  ],
+  'blueprintNotes.conflict': [
+    'The note changed in another tab. Reopen it to see the latest version.',
+    'La nota è cambiata in un’altra scheda. Riaprila per vedere la versione aggiornata.',
+  ],
   'installation.title': ['Installation', 'Installazione'],
   'api.title': ['FICSIT Settings', 'Impostazioni FICSIT'],
   'api.token': ['Application token', 'Token applicazione'],
@@ -91,6 +108,7 @@ export const satisfactoryUiCatalogs = {
   en: {
     ...baseCatalogs.en,
     ...satisfactoryViewerCatalogs.en,
+    ...blueprintViewerCatalogs.en,
     ...diagnosticViewerCatalog.en,
     ...satisfactoryLogCatalogs.en,
     ...satisfactoryIniCatalogs.en,
@@ -103,6 +121,7 @@ export const satisfactoryUiCatalogs = {
   it: {
     ...baseCatalogs.it,
     ...satisfactoryViewerCatalogs.it,
+    ...blueprintViewerCatalogs.it,
     ...diagnosticViewerCatalog.it,
     ...satisfactoryLogCatalogs.it,
     ...satisfactoryIniCatalogs.it,
@@ -346,6 +365,12 @@ export const satisfactoryUiModule = defineTrustedGameUiModule({
   },
 });
 
+export {
+  blueprintFileName,
+  blueprintSessionDirectory,
+  pairBlueprintFiles,
+  satisfactoryBlueprintDirectory,
+} from '../blueprints.js';
 export {
   cachedParseSaveHeader,
   type SaveHeader,

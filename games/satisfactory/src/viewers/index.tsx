@@ -1,4 +1,5 @@
 import { defineTrustedGameViewer } from '@nickhosting/game-sdk/ui';
+import { blueprintFileName } from '../blueprints.js';
 import { isSatisfactoryServerSettings } from '../fileman.js';
 import { diagnosticViewers } from './diagnostic-registry.js';
 import { satisfactoryLogViewers } from './log-registry.js';
@@ -39,6 +40,17 @@ export const satisfactoryViewers = [
     },
     () => import('./manifest-viewer.js'),
     (source) => source.gameId === 'satisfactory' && matchesManifestName(source.name),
+  ),
+  defineTrustedGameViewer(
+    {
+      id: 'satisfactory:blueprint',
+      gameId: 'satisfactory',
+      labelKey: 'games.satisfactory.viewers.blueprint.name',
+      extensions: ['sbp', 'sbpcfg'],
+      readOnly: true,
+    },
+    () => import('./blueprint-viewer.js'),
+    (source) => source.gameId === 'satisfactory' && Boolean(blueprintFileName(source.name)),
   ),
   ...diagnosticViewers,
   ...satisfactoryLogViewers,
