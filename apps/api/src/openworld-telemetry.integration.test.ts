@@ -23,7 +23,10 @@ import type { Variables } from './app.js';
 import { registerOpenworldPlayerActionRoutes } from './openworld-player-actions.js';
 import { registerOpenworldPlayerDirectoryRoutes } from './openworld-player-directory.js';
 import { registerOpenworldThumbnailRoute } from './openworld-screenshot-thumbnails.js';
-import { registerOpenworldScreenshotRoutes } from './openworld-screenshots.js';
+import {
+  createScreenshotIndex,
+  registerOpenworldScreenshotRoutes,
+} from './openworld-screenshots.js';
 import { registerOpenworldTelemetryRoutes } from './openworld-telemetry.js';
 
 const capturePng = Uint8Array.from(PNG.sync.write(new PNG({ width: 7, height: 5 })));
@@ -213,18 +216,21 @@ async function fixture(capture?: (url: URL) => Response | undefined) {
         headers: { 'content-type': 'application/json', 'x-reader': reader },
       });
   };
+  const screenshotIndex = createScreenshotIndex();
   const gallery = appWithErrors();
   registerOpenworldScreenshotRoutes(
     gallery,
     { db, principal: async () => sub.context },
     createOpenworldPlayerChannel({ db, now: () => state.now, target, fetcher }),
     fetcher,
+    screenshotIndex,
   );
   registerOpenworldThumbnailRoute(
     gallery,
     { db, principal: async () => sub.context },
     createOpenworldPlayerChannel({ db, now: () => state.now, target, fetcher }),
     fetcher,
+    screenshotIndex,
   );
   const galleryRead = (suffix = '') =>
     gallery.request(`/v1/servers/${id}/openworld/screenshots${suffix}`);
@@ -711,7 +717,9 @@ it('isolates screenshot metadata and image bytes from inspection and moderation 
   expect(await files.json()).toEqual({
     files: [{ name: 'conn7-fixture.png', mtimeMs: 100, bytes: capturePng.byteLength }],
   });
+  const listReads = calls.filter((call) => call === 'screenshots').length;
   expect((await galleryRead(preview.replace('mtimeMs=100', 'mtimeMs=99'))).status).toBe(404);
+  expect(calls.filter((call) => call === 'screenshots')).toHaveLength(listReads);
   const rendered = await galleryRead(preview);
   expect(rendered.status).toBe(200);
   expect(PNG.sync.read(Buffer.from(await rendered.arrayBuffer()))).toMatchObject({

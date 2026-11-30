@@ -19,7 +19,10 @@ import {
 import { registerOpenworldPlayerActionRoutes } from './openworld-player-actions.js';
 import { registerOpenworldRulesRoutes } from './openworld-rules.js';
 import { registerOpenworldThumbnailRoute } from './openworld-screenshot-thumbnails.js';
-import { registerOpenworldScreenshotRoutes } from './openworld-screenshots.js';
+import {
+  createScreenshotIndex,
+  registerOpenworldScreenshotRoutes,
+} from './openworld-screenshots.js';
 import { registerOpenworldTelemetryRoutes } from './openworld-telemetry.js';
 import { registerOpenworldWorldMapRoutes } from './openworld-world-map.js';
 import type { ServerRouteOptions } from './servers.js';
@@ -42,8 +45,9 @@ export function registerOpenworldNativeRoutes(
   registerOpenworldTelemetryRoutes(app, options, createOpenworldTelemetry(shared));
   registerOpenworldPlayerActionRoutes(app, options, createOpenworldPlayerActions(shared));
   const screenshots = createOpenworldPlayerChannel(shared);
-  registerOpenworldThumbnailRoute(app, options, screenshots);
-  registerOpenworldScreenshotRoutes(app, options, screenshots);
+  const screenshotIndex = createScreenshotIndex();
+  registerOpenworldThumbnailRoute(app, options, screenshots, fetch, screenshotIndex);
+  registerOpenworldScreenshotRoutes(app, options, screenshots, fetch, screenshotIndex);
   registerOpenworldInspectorRoutes(app, options, createOpenworldInspector(shared));
   registerOpenworldRulesRoutes(
     app,

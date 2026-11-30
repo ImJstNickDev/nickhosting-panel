@@ -1,4 +1,4 @@
-import { Worker } from 'node:worker_threads';
+import { createHash } from 'node:crypto';
 import { DomainError } from '@nickhosting/core';
 import type { Hono } from 'hono';
 import {
@@ -10,48 +10,20 @@ import {
 import type { createOpenworldPlayerChannel } from '../../../packages/server-management/src/openworld-player-channel.js';
 import { sharedReads } from '../../../packages/server-management/src/openworld-telemetry.js';
 import type { Variables } from './app.js';
+import { createScreenshotIndex } from './openworld-screenshots.js';
+import { resizeOpenworldScreenshot } from './openworld-thumbnail-resize.js';
 import type { ServerRouteOptions } from './servers.js';
 
-export function resizeOpenworldScreenshot(
-  image: Uint8Array<ArrayBuffer>,
-): Promise<Uint8Array<ArrayBuffer>> {
-  return new Promise((resolve, reject) => {
-    const worker = new Worker(new URL('./openworld-thumbnail-worker.cjs', import.meta.url), {
-      workerData: image,
-      transferList: [image.buffer],
-      execArgv: [],
-    });
-    const fail = () => reject(new DomainError('integration_unavailable'));
-    const timer = setTimeout(() => {
-      void worker.terminate();
-      fail();
-    }, 8000);
-    worker.once('message', (bytes) => {
-      if (bytes instanceof Uint8Array && bytes.byteLength <= 512 * 1024)
-        resolve(bytes as Uint8Array<ArrayBuffer>);
-      else fail();
-    });
-    worker.once('error', fail);
-    worker.once('exit', () => {
-      clearTimeout(timer);
-      fail();
-    });
-  });
-}
+export { resizeOpenworldScreenshot };
 
 export function registerOpenworldThumbnailRoute(
   app: Hono<{ Variables: Variables }>,
   options: Pick<ServerRouteOptions, 'db' | 'principal'>,
   channel: ReturnType<typeof createOpenworldPlayerChannel>,
   fetcher = fetch,
+  readIndex = createScreenshotIndex(),
 ) {
-  const indexes = sharedReads<Awaited<ReturnType<typeof openworldScreenshots>>>(32, Date.now, 0);
-  const confirmations = sharedReads<Awaited<ReturnType<typeof openworldScreenshots>>>(
-    32,
-    Date.now,
-    0,
-  );
-  const previews = sharedReads<Uint8Array<ArrayBuffer>>(64, Date.now, 0);
+  const previews = sharedReads<{ image: Uint8Array<ArrayBuffer>; etag: string }>(64, Date.now, 0);
   let active = 0;
   const queue: Array<() => void> = [];
   app.get('/v1/servers/:id/openworld/screenshots/thumbnail', async (c) => {
@@ -60,33 +32,38 @@ export function registerOpenworldThumbnailRoute(
     const ref = screenshotRevision.safeParse(c.req.query());
     if (!ref.success) throw new DomainError('validation_failed');
     const { name, bytes, mtimeMs } = ref.data;
-    const output = await channel.read(
+    const output = await channel.withReadAccess(
       who,
       c.req.param('id'),
       'screenshots',
-      async (origin, token, signal, scope) => {
-        const index = await indexes.get(scope.liveKey, 1000, () =>
-          openworldScreenshots(origin, token, signal, fetcher),
+      async (scope, readNative) => {
+        const index = await readIndex(scope.liveKey, () =>
+          readNative((origin, token, signal) =>
+            openworldScreenshots(origin, token, signal, fetcher),
+          ),
         );
         if (!screenshotRevisionExists(index.files, ref.data)) throw new DomainError('not_found');
         return previews.get(
           JSON.stringify([scope.liveKey, name, mtimeMs, bytes]),
-          60_000,
+          24 * 60 * 60_000,
           async () => {
-            if (active >= 1) {
+            if (active >= 2) {
               if (queue.length >= 32) throw new DomainError('rate_limited');
               await new Promise<void>((resolve) => queue.push(resolve));
             } else active++;
             try {
-              if (signal.aborted) throw new DomainError('integration_unavailable');
-              const original = await openworldScreenshot(origin, token, signal, name, fetcher);
-              if (original.byteLength !== bytes) throw new DomainError('not_found');
-              const confirmed = await confirmations.get(scope.liveKey, 0, () =>
-                openworldScreenshots(origin, token, signal, fetcher),
-              );
-              if (!screenshotRevisionExists(confirmed.files, ref.data))
-                throw new DomainError('not_found');
-              return await resizeOpenworldScreenshot(original);
+              // Start the native timeout when a slot opens. Queued work holds no PNG buffers.
+              const original = await readNative(async (origin, token, signal) => {
+                const image = await openworldScreenshot(origin, token, signal, name, fetcher);
+                if (image.byteLength !== bytes) throw new DomainError('not_found');
+                const confirmed = await openworldScreenshots(origin, token, signal, fetcher);
+                if (!screenshotRevisionExists(confirmed.files, ref.data))
+                  throw new DomainError('not_found');
+                return image;
+              });
+              const image = await resizeOpenworldScreenshot(original);
+              const etag = `"${createHash('sha256').update(image).digest('base64url')}"`;
+              return { image, etag };
             } finally {
               const next = queue.shift();
               if (next) next();
@@ -96,9 +73,18 @@ export function registerOpenworldThumbnailRoute(
         );
       },
     );
+    c.header('cache-control', 'private, no-cache');
+    c.header('etag', output.etag);
+    if (
+      c.req
+        .header('if-none-match')
+        ?.split(',')
+        .some((tag) => tag.trim().replace(/^W\//, '') === output.etag || tag.trim() === '*')
+    )
+      return c.body(null, 304);
     c.header('content-type', 'image/png');
     c.header('x-content-type-options', 'nosniff');
     c.header('content-security-policy', "default-src 'none'; sandbox");
-    return c.body(output);
+    return c.body(output.image);
   });
 }

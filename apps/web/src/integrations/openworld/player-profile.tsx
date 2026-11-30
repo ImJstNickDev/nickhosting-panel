@@ -1,3 +1,4 @@
+import { useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { Link } from 'react-router';
 import { z } from 'zod';
@@ -10,7 +11,7 @@ import { ErrorNotice, Loading, Select } from '../../components/ui.js';
 import { mapHref } from './map-players.js';
 import { PlayerActionToast } from './player-action-toast.js';
 import { type ActionReceipt, PlayerActions } from './player-actions.js';
-import { PlayerGallery } from './player-gallery.js';
+import { PlayerGallery, screenshotListQuery } from './player-gallery.js';
 import {
   type Connection,
   connection,
@@ -79,6 +80,7 @@ export function PlayerProfile({
 }) {
   const t = useT(),
     f = usePlayerFormat();
+  const queryClient = useQueryClient();
   const headingId = useId();
   const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
@@ -101,6 +103,10 @@ export function PlayerProfile({
     ...(inspect && hasConnection ? (['network'] as const) : []),
   ];
   const tab = panes.includes(requested) ? requested : panes[0];
+  const prefetchGallery = () => {
+    if (canShowShots && account && tab !== 'gallery' && server.runtimeState === 'running')
+      void queryClient.prefetchQuery(screenshotListQuery(server, account));
+  };
   const wantsLive = tab !== 'gallery' && (preferredSource === 'live' || tab === 'network');
   const detail = useTelemetry(
     server,
@@ -253,7 +259,15 @@ export function PlayerProfile({
           <fieldset className="ow-filters ow-profile-tabs">
             <legend className="visually-hidden">{t(key('details'))}</legend>
             {panes.map((p) => (
-              <button key={p} type="button" aria-pressed={tab === p} onClick={() => setTab(p)}>
+              <button
+                key={p}
+                type="button"
+                aria-pressed={tab === p}
+                onPointerEnter={p === 'gallery' ? prefetchGallery : undefined}
+                onFocus={p === 'gallery' ? prefetchGallery : undefined}
+                onPointerDown={p === 'gallery' ? prefetchGallery : undefined}
+                onClick={() => setTab(p)}
+              >
                 {t(key(p))}
               </button>
             ))}
