@@ -1,12 +1,22 @@
+import { useQuery } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
 import { useT } from '../../app/i18n.js';
 import { Dialog, ErrorNotice, Loading } from '../../components/ui.js';
 import { Pagination } from '../../components/workspace-controls.js';
 import { people } from './player-identity.js';
-import { playersBase, usePlayerResource } from './player-workspace.js';
+import { playerResourceQuery, playersBase } from './player-workspace.js';
 import { key, type ServerView, useMetricsFormat } from './telemetry.js';
 
 type Capture = { name: string; mtimeMs: number; bytes: number; accountId?: string | null };
+
+export function screenshotListQuery(server: ServerView, account?: string) {
+  const path = account ? `screenshots?${new URLSearchParams({ account })}` : 'screenshots';
+  return {
+    ...playerResourceQuery<{ files: Capture[] }>(server, path),
+    staleTime: account ? 1_000 : 0,
+    gcTime: account ? 15_000 : 0,
+  };
+}
 
 export function PlayerGallery({
   server,
@@ -24,15 +34,12 @@ export function PlayerGallery({
   const t = useT(),
     f = useMetricsFormat();
   const running = server.runtimeState === 'running';
-  const list = usePlayerResource<{ files: Capture[] }>(
-    server,
-    account ? `screenshots?${new URLSearchParams({ account })}` : 'screenshots',
-    {
-      enabled: running,
-      interval: (query) =>
-        running && !query.state.error && Date.now() < watchUntil ? 3500 : false,
-    },
-  );
+  const list = useQuery({
+    ...screenshotListQuery(server, account),
+    enabled: running,
+    refetchInterval: (query) =>
+      running && !query.state.error && Date.now() < watchUntil ? 3500 : false,
+  });
   const [selected, setSelected] = useState<Capture | null>(null);
   const [page, setPage] = useState(1);
   const [unassigned, setUnassigned] = useState(false);

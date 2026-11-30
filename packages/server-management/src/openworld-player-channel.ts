@@ -32,7 +32,23 @@ export function createOpenworldPlayerChannel(options: OpenworldNativeOptions) {
     };
     return { scope, recheck };
   }
+  type NativeRead = <T>(
+    read: (origin: string, token: string, signal: AbortSignal) => Promise<T>,
+  ) => Promise<T>;
+  async function withReadAccess<T>(
+    who: AuthContext,
+    serverId: string,
+    grant: OpenworldPlayerGrant,
+    work: (scope: OpenworldScope, readNative: NativeRead) => Promise<T>,
+    inspection?: 'required' | 'include',
+  ) {
+    const { scope, recheck } = await access(who, serverId, grant, inspection);
+    const result = await work(scope, (read) => native(scope, read));
+    await recheck();
+    return result;
+  }
   return {
+    withReadAccess,
     async read<T>(
       who: AuthContext,
       serverId: string,
@@ -45,12 +61,14 @@ export function createOpenworldPlayerChannel(options: OpenworldNativeOptions) {
       ) => Promise<T>,
       inspection?: 'required' | 'include',
     ) {
-      const { scope, recheck } = await access(who, serverId, grant, inspection);
-      const result = await native(scope, (origin, token, signal) =>
-        work(origin, token, signal, scope),
+      return withReadAccess(
+        who,
+        serverId,
+        grant,
+        (scope, readNative) =>
+          readNative((origin, token, signal) => work(origin, token, signal, scope)),
+        inspection,
       );
-      await recheck();
-      return result;
     },
     async mutate<T>(
       who: AuthContext,

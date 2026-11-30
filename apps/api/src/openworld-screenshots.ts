@@ -10,14 +10,25 @@ import {
 } from '../../../games/openworld/src/screenshots.js';
 import { attributedOpenworldScreenshots } from '../../../packages/server-management/src/openworld-capture-index.js';
 import type { createOpenworldPlayerChannel } from '../../../packages/server-management/src/openworld-player-channel.js';
+import { sharedReads } from '../../../packages/server-management/src/openworld-telemetry.js';
 import type { Variables } from './app.js';
 import type { ServerRouteOptions } from './servers.js';
+
+export function createScreenshotIndex() {
+  const reads = sharedReads<Awaited<ReturnType<typeof openworldScreenshots>>>(32, Date.now, 0);
+  return (key: string, load: () => ReturnType<typeof openworldScreenshots>, fresh = false) => {
+    // An explicit gallery read refreshes the index. Its tiles reuse that observation.
+    if (fresh && reads.completed(key)) reads.invalidate(key);
+    return reads.get(key, 1000, load);
+  };
+}
 
 export function registerOpenworldScreenshotRoutes(
   app: Hono<{ Variables: Variables }>,
   options: Pick<ServerRouteOptions, 'db' | 'principal'>,
   channel: ReturnType<typeof createOpenworldPlayerChannel>,
   fetcher = fetch,
+  index = createScreenshotIndex(),
 ) {
   const base = '/v1/servers/:id/openworld/screenshots';
   app.get(base, async (c) => {
@@ -32,7 +43,11 @@ export function registerOpenworldScreenshotRoutes(
         c.req.param('id'),
         'screenshots',
         async (origin, token, signal, scope) => {
-          const { files } = await openworldScreenshots(origin, token, signal, fetcher);
+          const { files } = await index(
+            scope.liveKey,
+            () => openworldScreenshots(origin, token, signal, fetcher),
+            true,
+          );
           if (!scope.canInspectPlayers) return { files };
           return attributedOpenworldScreenshots(
             options.db,

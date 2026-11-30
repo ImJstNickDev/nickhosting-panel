@@ -1,5 +1,5 @@
 const { Readable } = require('node:stream');
-const { parentPort, workerData } = require('node:worker_threads');
+const { parentPort } = require('node:worker_threads');
 const { crc32, createInflate } = require('node:zlib');
 const { PNG } = require('pngjs');
 
@@ -63,15 +63,28 @@ function paeth(left, up, corner) {
 }
 
 function unfilter(filter, pixels, prev, channels) {
-  if (filter === 0) return;
-  if (filter > 4) throw new Error('Invalid PNG filter');
-  for (let i = 0; i < pixels.length; i++) {
-    const left = i >= channels ? pixels[i - channels] : 0;
-    const up = prev[i];
-    if (filter === 1) pixels[i] += left;
-    else if (filter === 2) pixels[i] += up;
-    else if (filter === 3) pixels[i] += (left + up) >>> 1;
-    else pixels[i] += paeth(left, up, i >= channels ? prev[i - channels] : 0);
+  // Choose the kernel once per scanline rather than once per channel byte.
+  switch (filter) {
+    case 0:
+      return;
+    case 1:
+      for (let i = channels; i < pixels.length; i++) pixels[i] += pixels[i - channels];
+      return;
+    case 2:
+      for (let i = 0; i < pixels.length; i++) pixels[i] += prev[i];
+      return;
+    case 3:
+      for (let i = 0; i < channels; i++) pixels[i] += prev[i] >>> 1;
+      for (let i = channels; i < pixels.length; i++)
+        pixels[i] += (pixels[i - channels] + prev[i]) >>> 1;
+      return;
+    case 4:
+      for (let i = 0; i < channels; i++) pixels[i] += prev[i];
+      for (let i = channels; i < pixels.length; i++)
+        pixels[i] += paeth(pixels[i - channels], prev[i], prev[i - channels]);
+      return;
+    default:
+      throw new Error('Invalid PNG filter');
   }
 }
 
@@ -84,9 +97,15 @@ async function thumbnail(input) {
     width: Math.max(1, Math.round(width * scale)),
     height: Math.max(1, Math.round(height * scale)),
   });
-  const counts = new Uint32Array(output.width * output.height);
-  const sums = new Uint32Array(counts.length * 4);
-  const columns = Array.from({ length: width }, (_, x) => Math.floor((x * output.width) / width));
+  const columns = Uint32Array.from({ length: output.width + 1 }, (_, x) =>
+    Math.ceil((x * width) / output.width),
+  );
+  // Only the current destination row needs accumulators.
+  const sums = new Uint32Array(output.width * 4);
+  const green = channels < 3 ? 0 : 1;
+  const blue = channels < 3 ? 0 : 2;
+  const hasAlpha = channels === 2 || channels === 4;
+  let firstSourceRow = 0;
   const stride = width * channels;
   let prior = Buffer.alloc(stride);
   let row = Buffer.alloc(stride);
@@ -108,30 +127,53 @@ async function thumbnail(input) {
       filled += bytes;
       if (filled !== stride) continue;
       unfilter(filter, row, prior, channels);
-      const destRow = Math.floor((y * output.height) / height) * output.width;
-      for (let x = 0, i = 0; x < width; x++, i += channels) {
-        const pixel = destRow + columns[x],
-          target = pixel * 4;
-        counts[pixel]++;
-        sums[target] += row[i];
-        sums[target + 1] += channels < 3 ? row[i] : row[i + 1];
-        sums[target + 2] += channels < 3 ? row[i] : row[i + 2];
-        sums[target + 3] += channels === 2 || channels === 4 ? row[i + channels - 1] : 255;
+      const destY = Math.floor((y * output.height) / height);
+      const finishRow = Math.floor(((y + 1) * output.height) / height) !== destY;
+      for (let x = 0; x < output.width; x++) {
+        const target = x * 4;
+        let redSum = 0,
+          greenSum = 0,
+          blueSum = 0,
+          alphaSum = 0;
+        const end = columns[x + 1] * channels;
+        for (let i = columns[x] * channels; i < end; i += channels) {
+          redSum += row[i];
+          greenSum += row[i + green];
+          blueSum += row[i + blue];
+          if (hasAlpha) alphaSum += row[i + channels - 1];
+        }
+        sums[target] += redSum;
+        sums[target + 1] += greenSum;
+        sums[target + 2] += blueSum;
+        sums[target + 3] += alphaSum;
+        if (finishRow) {
+          const count = (columns[x + 1] - columns[x]) * (y + 1 - firstSourceRow);
+          const dest = destY * output.width * 4 + target;
+          output.data[dest] = Math.round(sums[target] / count);
+          output.data[dest + 1] = Math.round(sums[target + 1] / count);
+          output.data[dest + 2] = Math.round(sums[target + 2] / count);
+          output.data[dest + 3] = hasAlpha ? Math.round(sums[target + 3] / count) : 255;
+        }
       }
       y++;
+      if (finishRow) {
+        firstSourceRow = y;
+        sums.fill(0);
+      }
       filled = -1;
       [prior, row] = [row, prior];
     }
   }
   if (y !== height || filled !== -1) throw new Error('Truncated PNG');
-  for (let i = 0; i < sums.length; i++) output.data[i] = Math.round(sums[i] / counts[i >>> 2]);
-  return PNG.sync.write(output);
+  return PNG.sync.write(output, { filterType: 1, deflateLevel: 3, deflateStrategy: 0 });
 }
 
-thumbnail(Buffer.from(workerData.buffer, workerData.byteOffset, workerData.byteLength)).then(
-  (png) => {
+parentPort.on('message', async (input) => {
+  try {
+    const png = await thumbnail(Buffer.from(input.buffer, input.byteOffset, input.byteLength));
     const bytes = Uint8Array.from(png);
     parentPort.postMessage(bytes, [bytes.buffer]);
-  },
-  () => parentPort.postMessage(null),
-);
+  } catch {
+    parentPort.postMessage(null);
+  }
+});
