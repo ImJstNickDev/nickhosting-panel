@@ -303,7 +303,7 @@
 
 .sf-blueprint-tag {
   padding: 0 0.45rem;
-  border: 1px solid var(--border);
+  border: 1px solid var(--line);
   border-radius: 0.25rem;
   max-width: 100%;
   overflow-wrap: anywhere;

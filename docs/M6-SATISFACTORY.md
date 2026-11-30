@@ -1747,3 +1747,31 @@ existing source watchers serve the frontend changes. Rollback is the preceding
 application revision; snapshot/session lifecycle is unchanged.
 
 Log scrolling prefetches adjacent pages with 40 rendered rows remaining (capped at a quarter of the current window for short pages), using actual wrapped-row geometry. The nearest edge wins if both margins overlap. Browser coverage loads in both directions while more than 300 pixels remain and verifies the reading anchor and bounded window.
+
+### Blueprint library (phase 3, issue #32)
+
+FICSIT Worlds lists the actual session directories under
+`.config/Epic/FactoryGame/Saved/SaveGames/blueprints` through Fileman, even
+while the game is stopped. A module (`.sbp`) and its optional configuration
+(`.sbpcfg`) share the same case-sensitive stem. A configuration on its own
+is inspectable. Ambiguous names, directories and symlinks are ineligible for
+paired export. The download uses Fileman's authorized streaming ZIP reader.
+Notes and searchable tags are local to the current browser and scoped to the
+signed-in identity, server, session and blueprint name.
+
+The Fileman viewer reads a bounded prefix. Known versions can show the designer
+dimensions, save format and build from a layout, or the description from its
+configuration. Other versions still show file information. For physical files
+the viewer host lists only names and sizes of regular files from the same
+directory. Archive members retain the selected-member access boundary.
+
+Import previews the exact destination names. Renaming a module in the preview
+also renames its optional configuration. Conflicts can be skipped or renamed;
+Fileman rechecks the selection and sends approved files through its exclusive
+upload queue. Transfer results are per file. After a partial transfer, inspect
+the session listing and Fileman transfer result before taking further action.
+Paired copy, rename and deletion with recovery from partial or uncertain writes
+remain open in #32.
+
+See the [native blueprint file layout](https://satisfactory.wiki.gg/wiki/Blueprint)
+and the [binary fixture reference](https://github.com/etothepii4/satisfactory-file-parser/tree/main/src/test).
