@@ -747,3 +747,78 @@ it('browses blueprint sessions offline with paired file links, access checks and
     await context.close();
   }
 });
+
+it('prepares an empty selected world blueprint folder on explicit request and hands off to Fileman import', async () => {
+  const page = await browser.newPage();
+  try {
+    const world = 'Northern factory';
+    const saves = '.config/Epic/FactoryGame/Saved/SaveGames';
+    const root = `${saves}/blueprints`;
+    const base = `${origin}satisfactory-worlds-fixture?offline&world=${encodeURIComponent(world)}&blueprints=${encodeURIComponent(world)}`;
+    const directories = new Map<string, string[]>();
+    let parent = '';
+    for (const component of saves.split('/')) {
+      directories.set(parent, [component]);
+      parent = parent ? `${parent}/${component}` : component;
+    }
+    directories.set(saves, []);
+    const writes: unknown[] = [];
+    await page.route('**/v1/**', async (route) => {
+      const req = route.request(),
+        url = new URL(req.url());
+      if (url.pathname.endsWith('/transfers'))
+        return route.fulfill({
+          json: { upload: { available: true }, download: { available: true } },
+        });
+      if (url.pathname.endsWith('/files')) {
+        if (req.method() === 'POST') {
+          const body = req.postDataJSON();
+          writes.push(body);
+          const children = directories.get(body.root);
+          if (!children || body.action !== 'mkdir' || children.includes(body.name))
+            return route.fulfill({ status: 409, json: { code: 'conflict' } });
+          children.push(body.name);
+          directories.set(`${body.root}/${body.name}`, []);
+          return route.fulfill({ status: 204 });
+        }
+        const children = directories.get(url.searchParams.get('path') ?? '');
+        return children
+          ? route.fulfill({
+              json: children.map((name) => ({
+                name,
+                is_file: false,
+                is_symlink: false,
+                size: 0,
+                mode: '755',
+                mimetype: 'inode/directory',
+                created_at: '2026-01-01',
+                modified_at: '2026-01-01',
+              })),
+            })
+          : route.fulfill({ status: 404, json: { code: 'not_found' } });
+      }
+      return route.fulfill({ status: 404, json: {} });
+    });
+    const create = page.getByRole('button', { name: 'Create blueprint folder' });
+    await page.goto(`${base}&readonly`);
+    await check(page.getByRole('status')).toContainText('No blueprints in this session');
+    await check(create).toHaveCount(0);
+    await page.goto(base);
+    await check(create).toBeVisible();
+    expect(writes).toEqual([]);
+    await create.click();
+    const link = page.getByRole('link', { name: 'Import blueprints' });
+    await check(link).toBeVisible();
+    expect(writes).toEqual([
+      { action: 'mkdir', root: saves, name: 'blueprints' },
+      { action: 'mkdir', root, name: world },
+    ]);
+    await link.click();
+    const handoff = new URL(page.url());
+    expect(handoff.pathname).toMatch(/\/files$/);
+    expect(handoff.searchParams.get('directory')).toBe(`${root}/${world}`);
+    expect(handoff.searchParams.get('blueprintImport')).toBe('1');
+  } finally {
+    await page.close();
+  }
+});

@@ -1,4 +1,16 @@
 export const satisfactoryWorldsMessages: Record<string, [string, string]> = {
+  'games.satisfactory.worlds.prepareBlueprintFolder': [
+    'Create blueprint folder',
+    'Crea cartella blueprint',
+  ],
+  'games.satisfactory.worlds.blueprintFolderConflict': [
+    'Check the blueprint folder in Files. A path component changed or is not a regular folder.',
+    'Controlla la cartella blueprint in File. Una parte del percorso è cambiata o non è una cartella normale.',
+  ],
+  'games.satisfactory.worlds.blueprintSaveFolderMissing': [
+    'The server save folder does not exist yet.',
+    'La cartella dei salvataggi del server non esiste ancora.',
+  ],
   'games.satisfactory.worlds.blueprintLibrary': ['Blueprint library', 'Libreria blueprint'],
   'games.satisfactory.worlds.blueprintNavigation': [
     'Blueprint navigation',

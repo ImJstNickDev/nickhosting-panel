@@ -17,6 +17,7 @@ import {
 } from '../../features/service-contracts.js';
 import { BlueprintExport } from './blueprint-export.js';
 import { BlueprintNotes, useBlueprintNotes } from './blueprint-notes.js';
+import { BlueprintPrepare } from './blueprint-prepare.js';
 import { FicsitHeader } from './ficsit.js';
 import { gameDirectoryExists } from './fileman-location.js';
 
@@ -348,12 +349,15 @@ export function BlueprintLibrary({
           <ErrorNotice error={error} retry={() => void refresh()} />
         ) : loading ? (
           <Loading />
-        ) : !root.data ? (
-          <p role="status">{t(key(session ? 'noBlueprints' : 'noBlueprintSessions'))}</p>
-        ) : !session ? (
+        ) : !root.data || (!!session && (!exists || !path)) ? (
+          <>
+            <p role="status">{t(key(session ? 'noBlueprints' : 'noBlueprintSessions'))}</p>
+            {session && path && canWrite && params.get('world') === session && (
+              <BlueprintPrepare serverId={serverId} session={session} onPrepared={refresh} />
+            )}
+          </>
+        ) : !session || !path ? (
           <SessionList files={sessions.data ?? []} />
-        ) : !exists || !path ? (
-          <p role="status">{t(key('noBlueprints'))}</p>
         ) : (
           <BlueprintItems
             canWrite={canWrite}

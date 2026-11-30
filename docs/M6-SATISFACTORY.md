@@ -1765,6 +1765,8 @@ configuration. Other versions still show file information. For physical files
 the viewer host lists only names and sizes of regular files from the same
 directory. Archive members retain the selected-member access boundary.
 
+For a selected world whose blueprint folder does not exist, an authorized user can create it explicitly before importing. Browsing does not create folders. The action verifies the existing save tree and follows only real directories.
+
 Import previews the exact destination names. Renaming a module in the preview
 also renames its optional configuration. Conflicts can be skipped or renamed;
 Fileman rechecks the selection and sends approved files through its exclusive
