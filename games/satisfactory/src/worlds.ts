@@ -1,6 +1,7 @@
 import { DomainError } from '@nickhosting/core';
 import { z } from 'zod';
 import type { SatisfactoryApi } from './api.js';
+import { satisfactoryStartingLocations } from './world-paths.js';
 
 export const satisfactorySaveWorldSchema = z.strictObject({
   saveName: z.string().regex(/^[a-zA-Z0-9_-]{1,80}$/),
@@ -31,6 +32,7 @@ export const satisfactoryCreateWorldSchema = z.strictObject({
         !value.includes('\\') &&
         [...value].every((character) => character.charCodeAt(0) >= 32),
     ),
+  startingLocation: z.enum(satisfactoryStartingLocations).optional(),
   confirm: z.literal(true),
 });
 export type SatisfactoryWorldAction =
@@ -69,5 +71,5 @@ export async function changeSatisfactoryWorld(
   await reauthorize();
   if (request.action === 'load')
     await api.loadWorld(request.input.saveName, request.input.enableAdvancedGameSettings);
-  else await api.createWorld(request.input.sessionName);
+  else await api.createWorld(request.input.sessionName, undefined, request.input.startingLocation);
 }

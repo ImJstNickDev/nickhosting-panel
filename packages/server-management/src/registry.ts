@@ -55,7 +55,7 @@ import {
   poolAllowsLoopbackEgg,
   validatedBackendInventory,
 } from './allocation-pool.js';
-import { backupOptionsSchema, resolveBackupMode } from './backup-policy.js';
+import { backupOptionsSchema, resolveBackupMode, resolveBackupOptions } from './backup-policy.js';
 import { consumeDnsWizardReservation } from './dns-reservations.js';
 import { trustedGameModules } from './game-modules.js';
 import { planProvisionGateway } from './gateway-provision.js';
@@ -187,6 +187,7 @@ export async function authorizeServer(
   context: AuthContext,
   serverId: string,
   permission: Permission | string = 'server:read',
+  requiredPermissions: readonly string[] = [],
 ) {
   parse(id, serverId);
   const row = await db
@@ -206,7 +207,8 @@ export async function authorizeServer(
         .executeTakeFirst()
     : undefined;
   const scope = { ownerUserId: row.owner_id, memberRole: member?.role };
-  if (permission.includes(':')) {
+  const legacyPermission = permission.includes(':');
+  if (legacyPermission) {
     if (!hasPermission(context, permission as Permission, scope)) {
       if (
         !['server:read', 'jobs:read'].includes(permission) ||
@@ -214,8 +216,14 @@ export async function authorizeServer(
       )
         throw new DomainError('forbidden');
     }
-  } else if (!(await getServerPermissionKeys(db, context, row)).includes(permission)) {
-    throw new DomainError('forbidden');
+  }
+  if (!legacyPermission || requiredPermissions.length) {
+    const keys = await getServerPermissionKeys(db, context, row);
+    if (
+      (!legacyPermission && !keys.includes(permission)) ||
+      requiredPermissions.some((k) => !keys.includes(k))
+    )
+      throw new DomainError('forbidden');
   }
   return row;
 }
@@ -1033,6 +1041,7 @@ export async function enqueueLockedServerOperation(
   options: {
     /** Internal provenance, supplied before initial admission by automation callers. */
     requestSource?: 'automation';
+    deferScheduledPower?: true;
     minecraftPlan?: MinecraftPreparedContent;
     minecraftInitialContent?: MinecraftPreparedContent;
     satisfactoryContent?: true;
@@ -1059,9 +1068,11 @@ export async function enqueueLockedServerOperation(
         ? 'backups.create'
         : value.action === 'restore'
           ? 'backups.restore'
-          : value.action === 'minecraft-content'
-            ? 'server:read'
-            : 'server:manage',
+          : value.action === 'satisfactory-content'
+            ? 'game.satisfactory.mods.write'
+            : value.action === 'minecraft-content'
+              ? 'server:read'
+              : 'server:manage',
   );
   if (value.action === 'minecraft-content') {
     if (!options.minecraftPlan) throw new DomainError('forbidden');
@@ -1239,6 +1250,14 @@ export async function enqueueLockedServerOperation(
     .selectAll()
     .where('server_id', '=', serverId)
     .executeTakeFirst();
+  if (
+    options.deferScheduledPower &&
+    (options.requestSource !== 'automation' ||
+      (value.action !== 'stop' && value.action !== 'restart') ||
+      server.runtime_state !== 'running' ||
+      reservation?.state !== 'running')
+  )
+    throw new DomainError('conflict');
   if (onlineWorldContent && reservation && reservation.state !== 'running')
     throw new DomainError('operation_uncertain');
   if (
@@ -1257,7 +1276,7 @@ export async function enqueueLockedServerOperation(
     throw new DomainError('operation_uncertain');
   if (value.action === 'start' || value.action === 'restart')
     plan.reservationCreated = !reservation;
-  if (value.action === 'stop') {
+  if (value.action === 'stop' && !options.deferScheduledPower) {
     await tx
       .updateTable('resource_reservations')
       .set({ state: 'stopping', operation_id: jobId, updated_at: new Date() })
@@ -1291,12 +1310,17 @@ export async function enqueueLockedServerOperation(
       .where('id', '=', server.mapping_id)
       .executeTakeFirstOrThrow();
     const policy = trustedGameModules.get(mapping.game_id)?.manifest.backupPolicy;
-    plan.backupOptions = backupOptionsSchema.parse({
-      name: value.name,
-      ignored: value.ignored,
-      isLocked: value.isLocked,
-      mode: value.mode,
-    });
+    plan.backupOptions = resolveBackupOptions(
+      backupOptionsSchema.parse({
+        name: value.name,
+        ignored: value.ignored,
+        preset: value.preset,
+        whenEmpty: value.whenEmpty,
+        isLocked: value.isLocked,
+        mode: value.mode,
+      }),
+      policy,
+    );
     plan.backupMode = resolveBackupMode(value.mode, policy);
   }
   if (value.action === 'restore') {
@@ -1379,7 +1403,7 @@ export async function enqueueLockedServerOperation(
     hash,
     value.action,
     plan,
-    computeAction
+    computeAction && !options.deferScheduledPower
       ? () => reserveStartInTransaction(tx, serverId, jobId, computeAction, env)
       : undefined,
   );
@@ -1524,7 +1548,7 @@ export async function replaySatisfactoryContentOperation(
   return db.transaction().execute(async (tx) => {
     await requestLock(tx, context, value.idempotencyKey);
     const current = await currentInteractiveContext(tx, context, env);
-    await authorizeServer(tx, current, serverId, 'server:manage');
+    await authorizeServer(tx, current, serverId, 'game.satisfactory.mods.write');
     return previousRequest(tx, current, value.idempotencyKey, hash);
   });
 }

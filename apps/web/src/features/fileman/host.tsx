@@ -16,8 +16,11 @@ import {
   useState,
 } from 'react';
 
+type QueueNewFiles = (directory: string, entries: readonly { file: File; name: string }[]) => void;
+
 const Navigation = createContext<{
   viewerIdentity?: string;
+  queueNewFiles?: QueueNewFiles;
   navigateDirectory?: (path: string) => void;
   sections: readonly string[];
 }>({ sections: [] });
@@ -39,6 +42,7 @@ export function FilemanHost({
   extensions,
   children,
   navigateDirectory,
+  queueNewFiles,
   viewerIdentity,
   sections = [],
 }: {
@@ -46,6 +50,7 @@ export function FilemanHost({
   extensions?: readonly TrustedFilemanExtension<ReactNode>[];
   children?: ReactNode;
   viewerIdentity?: string;
+  queueNewFiles?: QueueNewFiles;
   navigateDirectory?: (path: string) => void;
   sections?: readonly string[];
 }) {
@@ -63,7 +68,7 @@ export function FilemanHost({
     return () => setProviders((current) => current.filter((entry) => entry.token !== token));
   }, []);
   return (
-    <Navigation.Provider value={{ navigateDirectory, sections, viewerIdentity }}>
+    <Navigation.Provider value={{ navigateDirectory, queueNewFiles, sections, viewerIdentity }}>
       <Host.Provider value={value}>
         <RegisterPathProvider.Provider value={register}>
           <PathProvider.Provider value={providers.at(-1)?.provider}>

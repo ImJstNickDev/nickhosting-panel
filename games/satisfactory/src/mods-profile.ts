@@ -7,7 +7,7 @@ import {
   satisfactoryModSelectionSchema,
   satisfactoryModTargetsSchema,
   satisfactoryModVersionSchema,
-} from './mods.js';
+} from './mods-model.js';
 
 export const satisfactoryModProfileNameSchema = z
   .string()
@@ -29,7 +29,7 @@ export const satisfactoryModProfileSchema = z.strictObject({
 });
 
 // This is SMM3's JSON .smmprofile, not the retired SMM2 ZIP format.
-const nativeProfileSchema = z.object({
+export const nativeProfileSchema = z.object({
   profile: z.object({
     name: satisfactoryModProfileNameSchema,
     mods: z
@@ -58,7 +58,8 @@ const nativeProfileSchema = z.object({
  */
 export function importSatisfactoryProfile(input: unknown) {
   if (typeof input === 'string') {
-    if (Buffer.byteLength(input) > 2_097_152) throw new Error('satisfactory_profile_too_large');
+    if (new TextEncoder().encode(input).byteLength > 2_097_152)
+      throw new Error('satisfactory_profile_too_large');
     input = JSON.parse(input);
   }
   const parsed = nativeProfileSchema.parse(input);

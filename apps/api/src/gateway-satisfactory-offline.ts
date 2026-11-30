@@ -15,6 +15,7 @@ import {
   mergeOfflineSnapshots,
   readOfflineSnapshots,
 } from '../../../games/satisfactory/src/offline-snapshots.js';
+import { readAdvancedForSession } from '../../../games/satisfactory/src/settings-observation.js';
 import { readStoppedSatisfactoryCredentials } from '../../../packages/server-management/src/satisfactory-native-credentials.js';
 import type { Variables } from './app.js';
 
@@ -29,6 +30,7 @@ export async function observeSatisfactorySessions(
   route: GatewayRoute,
   api: SatisfactoryApi,
   revalidate: () => Promise<unknown>,
+  initialState?: { isGameRunning: boolean; activeSessionName: string },
 ): Promise<void> {
   if (route.mode !== 'online') return;
   const previous = sessionObservations.get(route.serverId);
@@ -40,21 +42,27 @@ export async function observeSatisfactorySessions(
   sessionObservations.set(route.serverId, { generation: route.generation, at: Date.now() });
   try {
     const signal = AbortSignal.timeout(1500);
-    const operations = [
-      'EnumerateSessions',
-      'GetServerOptions',
-      'GetAdvancedGameSettings',
-    ] as const;
     const results = await Promise.allSettled([
-      Promise.resolve().then(() => api.sessions(signal)),
-      Promise.resolve().then(() => api.options(signal)),
-      Promise.resolve().then(() => api.advancedSettings(signal)),
+      Promise.resolve().then(async () => ({
+        operation: 'EnumerateSessions',
+        body: { data: await api.sessions(signal) },
+      })),
+      Promise.resolve().then(async () => ({
+        operation: 'GetServerOptions',
+        body: { data: await api.options(signal) },
+      })),
+      Promise.resolve().then(async () => {
+        const { settings, sessionName } = await readAdvancedForSession(api, initialState, signal);
+        return {
+          operation: 'GetAdvancedGameSettings',
+          body: { data: settings },
+          ...(sessionName ? { sessionName } : {}),
+        };
+      }),
     ]);
     await revalidate();
-    const observations = results.flatMap((result, index) =>
-      result.status === 'fulfilled'
-        ? [{ operation: operations[index] as string, body: { data: result.value } }]
-        : [],
+    const observations = results.flatMap((result) =>
+      result.status === 'fulfilled' ? [result.value] : [],
     );
     if (observations.length)
       await persistSatisfactoryOfflineSnapshots(db, codec, route.serverId, [], observations);
@@ -68,8 +76,8 @@ export async function persistSatisfactoryOfflineSnapshots(
   serverId: string,
   cache: unknown,
   nativeObservation?:
-    | { operation: string; body: Record<string, unknown> }
-    | Array<{ operation: string; body: Record<string, unknown> }>,
+    | { operation: string; body: Record<string, unknown>; sessionName?: string }
+    | Array<{ operation: string; body: Record<string, unknown>; sessionName?: string }>,
 ): Promise<void> {
   const name = nameFor(serverId);
   await db.transaction().execute(async (transaction) => {
@@ -92,7 +100,13 @@ export async function persistSatisfactoryOfflineSnapshots(
       : [])
       Object.assign(
         next,
-        readOfflineSnapshots({ [entry.operation]: { observedAt: Date.now(), body: entry.body } }),
+        readOfflineSnapshots({
+          [entry.operation]: {
+            observedAt: Date.now(),
+            body: entry.body,
+            ...(entry.sessionName ? { sessionName: entry.sessionName } : {}),
+          },
+        }),
       );
     if (!Object.keys(next).length) return;
     const envelope = codec.encrypt(JSON.stringify(next), name);

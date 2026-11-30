@@ -4,14 +4,37 @@ import {
   gameManifestSchema,
 } from '@nickhosting/game-sdk';
 import type { SatisfactoryApi } from './api.js';
+import { satisfactoryBackupPresets } from './backup-presets.js';
 import { createSatisfactoryLifecycle } from './lifecycle.js';
 import { satisfactoryPorts, satisfactoryRuntime } from './runtime.js';
+import { satisfactoryServerPermissions } from './server-permissions.js';
 
 export const satisfactoryManifest = gameManifestSchema.parse({
   id: 'satisfactory',
+  serverPermissions: satisfactoryServerPermissions,
   version: '1.0.0',
   nameKey: 'games.satisfactory.name',
-  backupPolicy: { offline: 'required' },
+  scheduleActions: [
+    {
+      id: 'satisfactory-checkpoint',
+      labelKey: 'games.satisfactory.schedule.checkpoint',
+      action: 'backup',
+      preset: 'game-data',
+    },
+    {
+      id: 'satisfactory-stop-when-empty',
+      labelKey: 'games.satisfactory.schedule.stopEmpty',
+      action: 'stop',
+      whenEmpty: true,
+    },
+    {
+      id: 'satisfactory-restart-when-empty',
+      labelKey: 'games.satisfactory.schedule.restartEmpty',
+      action: 'restart',
+      whenEmpty: true,
+    },
+  ],
+  backupPolicy: { offline: 'required', occupancyCheck: true, presets: satisfactoryBackupPresets },
   capabilities: {
     console: true,
     files: true,

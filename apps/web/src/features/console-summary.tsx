@@ -65,7 +65,7 @@ function SummaryCard({
   );
 }
 
-function AddressCopy({ address }: { address: string }) {
+export function AddressCopy({ address }: { address: string }) {
   const t = useT();
   const [feedback, setFeedback] = useState<'copied' | 'failed' | undefined>();
   useEffect(() => {

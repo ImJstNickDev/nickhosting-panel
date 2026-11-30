@@ -60,6 +60,7 @@ import {
 import type { Context, Hono } from 'hono';
 import { streamSSE } from 'hono/streaming';
 import { z } from 'zod';
+import { visibleRecoveryPoints } from '../../../packages/server-management/src/recovery-points.js';
 import type { Variables } from './app.js';
 import { createBackupEventStream } from './backup-events-stream.js';
 import { createConsoleCommandRelays } from './console-command-relays.js';
@@ -1054,9 +1055,18 @@ export function registerServerRoutes(
               : [],
           ]);
           const names = new Map(labels.map((entry) => [entry.backup_id, entry.name]));
+          const recovery = await visibleRecoveryPoints(
+            db,
+            await principal(c),
+            c.req.param('id'),
+            backups,
+          );
           return backups.map((backup) => ({
             ...backup,
             name: names.get(backup.uuid) ?? backup.name,
+            ...(recovery.has(backup.uuid)
+              ? { satisfactoryCheckpoint: recovery.get(backup.uuid) }
+              : {}),
           }));
         },
         undefined,

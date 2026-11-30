@@ -108,6 +108,11 @@ export interface UploadDestination {
 export interface UploadPreparationOptions extends TransferOptions {
   /** Restrict sensitive uploads before bytes are written to staging. */
   privateFile?: boolean;
+  /** Trusted source listing for a new file copied through the managed transfer path. */
+  inheritModeFrom?: Pick<
+    z.infer<typeof fileSchema>,
+    'mode' | 'mode_bits' | 'is_file' | 'is_symlink'
+  >;
   /** Reuse the caller's already-authorized parent-directory preflight. */
   readDirectory?: (root: string) => Promise<z.infer<typeof fileSchema>[]>;
 }
@@ -170,17 +175,20 @@ export function createPterodactylAdapter(options: PterodactylOptions) {
         const existing = (await listing).find(
           (file) => file.name === normalized.slice(normalized.lastIndexOf('/') + 1),
         );
-        if (!existing) return { mode: input.privateFile ? '600' : '644', exists: false };
-        const identity = options.managedProviderIdentity;
-        if (!identity || identity.identifier !== identifier)
-          throw new DomainError('provenance_mismatch');
-        parseInput(providerIdentitySchema, identity);
-        if (!existing.is_file || existing.is_symlink) throw new DomainError('conflict');
-        let bits = existing.mode_bits;
+        const modeSource = existing ?? input.inheritModeFrom;
+        if (!modeSource) return { mode: input.privateFile ? '600' : '644', exists: false };
+        if (existing) {
+          const identity = options.managedProviderIdentity;
+          if (!identity || identity.identifier !== identifier)
+            throw new DomainError('provenance_mismatch');
+          parseInput(providerIdentitySchema, identity);
+        }
+        if (!modeSource.is_file || modeSource.is_symlink) throw new DomainError('conflict');
+        let bits = modeSource.mode_bits;
         if (bits === undefined) {
           // mode_bits is optional in older Panel transformers. The symbolic mode
           // has the same rwx bits; do not invent broader permissions if malformed.
-          const symbolic = existing.mode.replace(/^-/, '');
+          const symbolic = modeSource.mode.replace(/^-/, '');
           if (/^[r-][w-][xsS-][r-][w-][xsS-][r-][w-][xtT-]$/.test(symbolic)) {
             let permissions = 0;
             for (let index = 0; index < 9; index++) {
@@ -194,7 +202,7 @@ export function createPterodactylAdapter(options: PterodactylOptions) {
           throw new PterodactylError('invalid_response', 'client', 'rejected');
         return {
           mode: input.privateFile ? '600' : Number.parseInt(bits, 8).toString(8),
-          exists: true,
+          exists: Boolean(existing),
         };
       }),
     );

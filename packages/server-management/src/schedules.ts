@@ -7,10 +7,17 @@ import {
   recordAudit,
   type ScheduleTiming,
 } from '@nickhosting/database';
-import { type Kysely, type Selectable, sql } from 'kysely';
+import type { GameScheduleAction } from '@nickhosting/game-sdk';
+import { type Kysely, type Selectable, sql, type Transaction } from 'kysely';
 import { z } from 'zod';
-import { type Environment, lockResources } from './admission.js';
-import { backupOptionsSchema, backupRetentionSchema } from './backup-policy.js';
+import { type Environment, lockResources, reserveStartInTransaction } from './admission.js';
+import {
+  backupOptionsSchema,
+  backupRetentionSchema,
+  resolveBackupOptions,
+  SkipOccupiedMaintenance,
+} from './backup-policy.js';
+import { trustedGameModules } from './game-modules.js';
 import { requireMinecraftGatewayProtocol } from './gateway-registry.js';
 import { currentInteractiveContext } from './interactive-context.js';
 import { authorizeServer, enqueueLockedServerOperation, parse } from './registry.js';
@@ -40,6 +47,10 @@ export const scheduleTimingSchema = z.discriminatedUnion('kind', [
 export const scheduleSchema = z.strictObject({
   name: z.string().trim().min(1).max(80),
   action: z.enum(['start', 'stop', 'restart', 'backup']),
+  integrationAction: z
+    .string()
+    .regex(/^[a-z][a-z0-9-]{0,63}$/)
+    .optional(),
   backupOptions: backupOptionsSchema.optional(),
   retention: backupRetentionSchema.optional(),
   timing: scheduleTimingSchema,
@@ -249,7 +260,7 @@ export function scheduleOccurrence(
 }
 
 function scheduleBackupOptions(stored: Record<string, unknown>) {
-  const { retention: _retention, ...options } = stored;
+  const { retention: _retention, integrationAction: _action, ...options } = stored;
   return backupOptionsSchema.parse(options);
 }
 
@@ -268,6 +279,39 @@ async function assertRetentionCapacity(db: Kysely<Database>, serverId: string, i
     throw new DomainError('validation_failed');
 }
 
+async function scheduleIntegrationAction(
+  db: Kysely<Database>,
+  mappingId: string,
+  action: Schedule['action'],
+  key: unknown,
+) {
+  if (key === undefined) return undefined;
+  const mapping = await db
+    .selectFrom('runtime_egg_mappings')
+    .select('game_id')
+    .where('id', '=', mappingId)
+    .executeTakeFirstOrThrow();
+  const definition = trustedGameModules
+    .get(mapping.game_id)
+    ?.manifest.scheduleActions?.find((entry) => entry.id === key && entry.action === action);
+  if (!definition) throw new DomainError('validation_failed');
+  return definition;
+}
+function storedScheduleOptions(
+  value: z.infer<typeof scheduleSchema>,
+  definition: GameScheduleAction | undefined,
+) {
+  return JSON.stringify({
+    ...(definition ? { integrationAction: definition.id } : {}),
+    ...(value.action === 'backup'
+      ? {
+          ...backupOptionsSchema.parse(value.backupOptions ?? {}),
+          ...(definition?.action === 'backup' ? { preset: definition.preset } : {}),
+          retention: backupRetentionSchema.parse(value.retention ?? {}),
+        }
+      : {}),
+  });
+}
 function publicSchedule(row: Schedule) {
   return {
     id: row.id,
@@ -277,6 +321,9 @@ function publicSchedule(row: Schedule) {
     status: row.next_run_at === null ? 'completed' : row.enabled ? 'active' : 'paused',
     name: row.name,
     action: row.action,
+    ...(typeof row.backup_options.integrationAction === 'string'
+      ? { integrationAction: row.backup_options.integrationAction }
+      : {}),
     timing: row.timing,
     ...(row.action === 'backup'
       ? {
@@ -325,6 +372,7 @@ export async function listSchedules(db: Kysely<Database>, context: AuthContext, 
     ? await db
         .selectFrom('schedule_occurrences as occurrence')
         .leftJoin('operation_jobs as job', 'job.id', 'occurrence.job_id')
+        .leftJoin('server_operations as operation', 'operation.job_id', 'occurrence.job_id')
         .select([
           'occurrence.schedule_id',
           'occurrence.due_at as dueAt',
@@ -333,6 +381,7 @@ export async function listSchedules(db: Kysely<Database>, context: AuthContext, 
           'occurrence.job_id as jobId',
           'job.state as jobState',
           'job.error_code as errorCode',
+          sql<string | null>`operation.plan->>'maintenanceSkippedReason'`.as('maintenanceReason'),
         ])
         .distinctOn('occurrence.schedule_id')
         .where(
@@ -346,7 +395,15 @@ export async function listSchedules(db: Kysely<Database>, context: AuthContext, 
         .execute()
     : [];
   const latestBySchedule = new Map(
-    latest.map(({ schedule_id, ...outcome }) => [schedule_id, outcome]),
+    latest.map(({ schedule_id, maintenanceReason, ...outcome }) => [
+      schedule_id,
+      {
+        ...outcome,
+        ...(maintenanceReason
+          ? { status: 'skipped' as const, jobState: null, reason: maintenanceReason }
+          : {}),
+      },
+    ]),
   );
   return rows.map((row) => ({
     ...publicSchedule(row),
@@ -385,7 +442,39 @@ export async function createSchedule(
   return db.transaction().execute(async (tx) => {
     await lockResources(tx);
     const context = await manager(tx, previous, serverId, env);
-    await authorizeScheduleAction(tx, context, serverId, value.action, value.retention);
+    const server = await authorizeScheduleAction(
+      tx,
+      context,
+      serverId,
+      value.action,
+      value.retention,
+    );
+    const definition = await scheduleIntegrationAction(
+      tx,
+      server.mapping_id,
+      value.action,
+      value.integrationAction,
+    );
+    if (
+      definition?.action === 'backup' &&
+      (value.backupOptions?.ignored?.trim() ||
+        (value.backupOptions?.preset && value.backupOptions.preset !== definition.preset))
+    )
+      throw new DomainError('validation_failed');
+    if (
+      value.action === 'backup' &&
+      (value.backupOptions?.preset || value.backupOptions?.whenEmpty)
+    ) {
+      const mapping = await tx
+        .selectFrom('runtime_egg_mappings')
+        .select('game_id')
+        .where('id', '=', server.mapping_id)
+        .executeTakeFirstOrThrow();
+      resolveBackupOptions(
+        value.backupOptions,
+        trustedGameModules.get(mapping.game_id)?.manifest.backupPolicy,
+      );
+    }
     if (value.action === 'backup') await assertRetentionCapacity(tx, serverId, value.retention);
     const count = await tx
       .selectFrom('server_schedules')
@@ -406,14 +495,7 @@ export async function createSchedule(
         name: value.name,
         action: value.action,
         timing: JSON.stringify(value.timing),
-        backup_options: JSON.stringify(
-          value.action === 'backup'
-            ? {
-                ...backupOptionsSchema.parse(value.backupOptions ?? {}),
-                retention: backupRetentionSchema.parse(value.retention ?? {}),
-              }
-            : {},
-        ),
+        backup_options: storedScheduleOptions(value, definition),
         time_zone: value.timeZone,
         enabled: value.enabled,
         next_run_at: next,
@@ -443,7 +525,39 @@ export async function updateSchedule(
   return db.transaction().execute(async (tx) => {
     await lockResources(tx);
     const context = await manager(tx, previous, serverId, env);
-    await authorizeScheduleAction(tx, context, serverId, value.action, value.retention);
+    const server = await authorizeScheduleAction(
+      tx,
+      context,
+      serverId,
+      value.action,
+      value.retention,
+    );
+    const definition = await scheduleIntegrationAction(
+      tx,
+      server.mapping_id,
+      value.action,
+      value.integrationAction,
+    );
+    if (
+      definition?.action === 'backup' &&
+      (value.backupOptions?.ignored?.trim() ||
+        (value.backupOptions?.preset && value.backupOptions.preset !== definition.preset))
+    )
+      throw new DomainError('validation_failed');
+    if (
+      value.action === 'backup' &&
+      (value.backupOptions?.preset || value.backupOptions?.whenEmpty)
+    ) {
+      const mapping = await tx
+        .selectFrom('runtime_egg_mappings')
+        .select('game_id')
+        .where('id', '=', server.mapping_id)
+        .executeTakeFirstOrThrow();
+      resolveBackupOptions(
+        value.backupOptions,
+        trustedGameModules.get(mapping.game_id)?.manifest.backupPolicy,
+      );
+    }
     if (value.action === 'backup') await assertRetentionCapacity(tx, serverId, value.retention);
     const old = await tx
       .selectFrom('server_schedules')
@@ -478,14 +592,7 @@ export async function updateSchedule(
         name: value.name,
         action: value.action,
         timing: JSON.stringify(value.timing),
-        backup_options: JSON.stringify(
-          value.action === 'backup'
-            ? {
-                ...backupOptionsSchema.parse(value.backupOptions ?? {}),
-                retention: backupRetentionSchema.parse(value.retention ?? {}),
-              }
-            : {},
-        ),
+        backup_options: storedScheduleOptions(value, definition),
         time_zone: value.timeZone,
         enabled: value.enabled,
         revision: old.revision + 1,
@@ -607,11 +714,24 @@ export async function listScheduleOutcomes(
     .execute();
   const items = found.slice(0, query.limit).map(({ plan, ...row }) => ({
     ...row,
+    ...(typeof plan?.maintenanceSkippedReason === 'string'
+      ? {
+          status: 'skipped' as const,
+          jobState: null,
+          reason: plan.maintenanceSkippedReason,
+          maintenanceSafetySaveConfirmed: plan.maintenanceSafetySaveConfirmed === true,
+        }
+      : {}),
     backupResult:
       row.action === 'backup' && plan
         ? {
-            state:
-              plan.backupComplete === true
+            ...(plan.backupSkippedReason === 'occupancy_unknown' ||
+            plan.backupSkippedReason === 'players_connected'
+              ? { skipped: plan.backupSkippedReason }
+              : {}),
+            state: plan.backupSkippedReason
+              ? 'skipped'
+              : plan.backupComplete === true
                 ? 'succeeded'
                 : plan.backupFailed === true
                   ? 'failed'
@@ -651,6 +771,7 @@ const markerSchema = z.strictObject({
   occurrenceId: id,
   revision: z.number().int().positive(),
   gatewayGeneration: id.nullable(),
+  integrationAction: z.string().optional(),
   retention: backupRetentionSchema.optional(),
   stopIntent: z.enum(['sleeping', 'manually_stopped', 'maintenance']).optional(),
   manual: z.boolean().optional(),
@@ -715,7 +836,20 @@ export async function authorizeScheduledEffect(
     schedule.action,
     schedule.backup_options.retention,
   );
-  if (['start', 'restart'].includes(operation.action)) {
+  if (marker.integrationAction !== schedule.backup_options.integrationAction)
+    throw new DomainError('forbidden');
+  const definition = await scheduleIntegrationAction(
+    db,
+    server.mapping_id,
+    operation.action as Schedule['action'],
+    marker.integrationAction,
+  );
+  if (
+    definition?.action === 'backup' &&
+    (operation.plan.backupOptions as { preset?: unknown })?.preset !== definition.preset
+  )
+    throw new DomainError('forbidden');
+  if (['start', 'restart'].includes(operation.action) || definition?.action === 'stop') {
     if (!automaticStartsAllowed(server)) throw new DomainError('forbidden');
     const policy =
       server.connection_mode === 'gateway'
@@ -728,6 +862,7 @@ export async function authorizeScheduledEffect(
     if ((policy?.generation ?? null) !== marker.gatewayGeneration)
       throw new DomainError('forbidden');
   }
+  return definition;
 }
 
 /** PostgreSQL owns the due claim, lifecycle job and outbox in a single commit.
@@ -773,6 +908,109 @@ type ManualScheduleRequest = {
   revision: number;
   idempotencyKey: string;
 };
+async function assignScheduledPowerIntent(
+  tx: Kysely<Database>,
+  server: Pick<Selectable<Database['managed_servers']>, 'id' | 'intent'>,
+  policy: Selectable<Database['gateway_server_states']> | undefined,
+  action: Schedule['action'],
+  jobId: string,
+  now: Date,
+) {
+  let generation = policy?.generation ?? null;
+  const stopIntent = ['manually_stopped', 'maintenance'].includes(server.intent)
+    ? (server.intent as 'manually_stopped' | 'maintenance')
+    : ('sleeping' as const);
+  if (action === 'stop') {
+    await tx
+      .updateTable('managed_servers')
+      .set({ intent: stopIntent, updated_at: now })
+      .where('id', '=', server.id)
+      .execute();
+    if (policy)
+      await tx
+        .updateTable('gateway_server_states')
+        .set({
+          sleep_job_id: jobId,
+          idle_since: null,
+          readiness_observed_at: null,
+          updated_at: now,
+        })
+        .where('server_id', '=', server.id)
+        .execute();
+  }
+  if (policy && ['start', 'restart'].includes(action)) {
+    generation = randomUUID();
+    await tx
+      .updateTable('gateway_server_states')
+      .set({
+        generation,
+        state: 'waking',
+        wake_job_id: jobId,
+        sleep_job_id: null,
+        process_started_at: null,
+        readiness_observed_at: null,
+        idle_since: null,
+        startup_deadline_at: new Date(now.getTime() + policy.readiness_timeout_seconds * 1000),
+        error_code: null,
+        updated_at: now,
+      })
+      .where('server_id', '=', server.id)
+      .execute();
+    await tx
+      .updateTable('managed_servers')
+      .set({ intent: 'auto_wake_enabled', readiness: 'loading' })
+      .where('id', '=', server.id)
+      .execute();
+  }
+  if (policy && ['start', 'stop', 'restart'].includes(action)) await notifyGatewayChange(tx);
+  return { generation, stopIntent };
+}
+
+/** Complete admission only after the native player count is known. A rejected
+ * handoff leaves reservations, Gateway generation and manual consent intact. */
+export async function admitScheduledMaintenance(
+  tx: Transaction<Database>,
+  serverId: string,
+  jobId: string,
+  action: 'stop' | 'restart',
+  env: Environment,
+  observedAt: number,
+) {
+  await lockResources(tx);
+  const server = await tx
+    .selectFrom('managed_servers')
+    .selectAll()
+    .where('id', '=', serverId)
+    .where('active_operation_id', '=', jobId)
+    .executeTakeFirstOrThrow();
+  const definition = await authorizeScheduledEffect(tx, jobId, serverId);
+  if (definition?.action !== action) throw new DomainError('forbidden');
+  if (server.runtime_state !== 'running') throw new SkipOccupiedMaintenance('maintenance_inactive');
+  const reservation = await tx
+    .selectFrom('resource_reservations')
+    .select(['state'])
+    .where('server_id', '=', serverId)
+    .executeTakeFirst();
+  if (reservation?.state !== 'running') throw new DomainError('conflict');
+  if (action === 'restart') await reserveStartInTransaction(tx, serverId, jobId, 'restart', env);
+  else
+    await tx
+      .updateTable('resource_reservations')
+      .set({ state: 'stopping', operation_id: jobId, updated_at: new Date() })
+      .where('server_id', '=', serverId)
+      .execute();
+  const policy =
+    server.connection_mode === 'gateway'
+      ? await tx
+          .selectFrom('gateway_server_states')
+          .selectAll()
+          .where('server_id', '=', serverId)
+          .executeTakeFirst()
+      : undefined;
+  const intent = await assignScheduledPowerIntent(tx, server, policy, action, jobId, new Date());
+  if (Date.now() - observedAt > 2000) throw new SkipOccupiedMaintenance('occupancy_unknown');
+  return intent;
+}
 async function dispatchSchedule(
   db: Kysely<Database>,
   scheduleId: string,
@@ -845,9 +1083,20 @@ async function dispatchSchedule(
           schedule.action,
           schedule.backup_options.retention,
         );
+        const definition = await scheduleIntegrationAction(
+          tx,
+          server.mapping_id,
+          schedule.action,
+          schedule.backup_options.integrationAction,
+        );
+        const maintenance = definition?.action === 'stop' || definition?.action === 'restart';
         if (schedule.action === 'backup')
           await assertRetentionCapacity(tx, server.id, schedule.backup_options.retention);
-        if (['start', 'restart'].includes(schedule.action) && !automaticStartsAllowed(server))
+        if (maintenance && server.runtime_state !== 'running') reason = 'maintenance_inactive';
+        else if (
+          (maintenance || ['start', 'restart'].includes(schedule.action)) &&
+          !automaticStartsAllowed(server)
+        )
           reason = 'manual_stop_suppressed';
         else {
           const policy =
@@ -872,58 +1121,13 @@ async function dispatchSchedule(
             },
             env,
             undefined,
-            { requestSource: 'automation' },
+            { requestSource: 'automation', ...(maintenance ? { deferScheduledPower: true } : {}) },
           );
           jobId = operation.jobId;
-          const stopIntent = ['manually_stopped', 'maintenance'].includes(server.intent)
-            ? (server.intent as 'manually_stopped' | 'maintenance')
-            : ('sleeping' as const);
-          if (schedule.action === 'stop') {
-            await tx
-              .updateTable('managed_servers')
-              .set({ intent: stopIntent, updated_at: now })
-              .where('id', '=', server.id)
-              .execute();
-            if (policy)
-              await tx
-                .updateTable('gateway_server_states')
-                .set({
-                  sleep_job_id: jobId,
-                  idle_since: null,
-                  readiness_observed_at: null,
-                  updated_at: now,
-                })
-                .where('server_id', '=', server.id)
-                .execute();
-          }
-          if (policy && ['start', 'restart'].includes(schedule.action)) {
-            generation = randomUUID();
-            await tx
-              .updateTable('gateway_server_states')
-              .set({
-                generation,
-                state: 'waking',
-                wake_job_id: jobId,
-                sleep_job_id: null,
-                process_started_at: null,
-                readiness_observed_at: null,
-                idle_since: null,
-                startup_deadline_at: new Date(
-                  now.getTime() + policy.readiness_timeout_seconds * 1000,
-                ),
-                error_code: null,
-                updated_at: now,
-              })
-              .where('server_id', '=', server.id)
-              .execute();
-            await tx
-              .updateTable('managed_servers')
-              .set({ intent: 'auto_wake_enabled', readiness: 'loading' })
-              .where('id', '=', server.id)
-              .execute();
-          }
-          if (policy && ['start', 'stop', 'restart'].includes(schedule.action))
-            await notifyGatewayChange(tx);
+          const powerIntent = maintenance
+            ? { generation, stopIntent: server.intent }
+            : await assignScheduledPowerIntent(tx, server, policy, schedule.action, jobId, now);
+          generation = powerIntent.generation;
           const stored = await tx
             .selectFrom('server_operations')
             .select('plan')
@@ -936,8 +1140,17 @@ async function dispatchSchedule(
                 ...stored.plan,
                 scheduleAutomation: {
                   scheduleId: schedule.id,
+                  ...(definition ? { integrationAction: definition.id } : {}),
                   ...(request ? { manual: true } : {}),
-                  ...(schedule.action === 'stop' ? { stopIntent } : {}),
+                  ...(schedule.action === 'stop'
+                    ? {
+                        stopIntent: ['manually_stopped', 'maintenance'].includes(
+                          powerIntent.stopIntent,
+                        )
+                          ? powerIntent.stopIntent
+                          : 'sleeping',
+                      }
+                    : {}),
                   ...(schedule.action === 'backup'
                     ? {
                         retention: backupRetentionSchema.parse(

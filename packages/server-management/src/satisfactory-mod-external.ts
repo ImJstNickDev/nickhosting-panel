@@ -13,7 +13,7 @@ import {
 import { assertNoPendingUpload } from './upload-admission.js';
 
 async function access(db: Kysely<Database>, actor: AuthContext, serverId: string) {
-  const server = await authorizeServer(db, actor, serverId, 'server:manage');
+  const server = await authorizeServer(db, actor, serverId, 'game.satisfactory.mods.write');
   for (const permission of [
     'console.power',
     'files.sftp',

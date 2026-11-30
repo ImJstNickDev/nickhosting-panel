@@ -286,3 +286,28 @@ it('refreshes a tail after growth or truncation and avoids ranges for an empty f
   expect((await host.readTail?.(32, signal()))?.bytes.length).toBe(0);
   expect(fetcher.mock.calls.filter(([url]) => url.includes('/content?'))).toHaveLength(3);
 });
+
+it('lists only physical regular siblings in the selected parent and fences identity changes', async () => {
+  const fetcher = vi.fn(async (_url: string) =>
+    Response.json([
+      { name: 'Module.sbp', size: 12, is_file: true, is_symlink: false },
+      { name: 'link.sbpcfg', size: 1, is_file: true, is_symlink: true },
+      { name: 'dir', size: 0, is_file: false, is_symlink: false },
+    ]),
+  );
+  vi.stubGlobal('fetch', fetcher);
+  const viewer = scope();
+  expect(await viewer.host.listSiblingFiles?.(signal())).toEqual([
+    { name: 'Module.sbp', size: 12 },
+  ]);
+  expect(String(fetcher.mock.calls[0]?.[0])).toContain('path=mods&prepareDownloads=false');
+  queryClient.setQueryData(['session'], {
+    context: { actorUserId: 'other', subjectUserId: 'other', sessionType: 'regular' },
+  });
+  await expect(viewer.host.listSiblingFiles?.(signal())).rejects.toMatchObject({
+    name: 'AbortError',
+  });
+  expect(
+    scope({ source: { ...source, entry: 'module.sbp' } }).host.listSiblingFiles,
+  ).toBeUndefined();
+});

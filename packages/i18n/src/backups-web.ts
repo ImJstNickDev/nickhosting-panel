@@ -1,4 +1,123 @@
 export const backupsWebMessages: Record<string, readonly [string, string]> = {
+  'games.satisfactory.schedule.checkpoint': [
+    'Satisfactory recovery point',
+    'Punto di ripristino Satisfactory',
+  ],
+  'games.satisfactory.schedule.stopEmpty': [
+    'Satisfactory stop when empty',
+    'Arresta Satisfactory se vuoto',
+  ],
+  'games.satisfactory.schedule.restartEmpty': [
+    'Satisfactory restart when empty',
+    'Riavvia Satisfactory se vuoto',
+  ],
+  'automation.maintenanceSaveKept': [
+    'A safety save was verified before the final player check.',
+    'Un salvataggio di sicurezza è stato verificato prima del controllo finale dei giocatori.',
+  ],
+  'automation.reason.maintenance_inactive': [
+    'Skipped because the server was not running.',
+    'Operazione saltata perché il server era spento.',
+  ],
+  'automation.reason.players_connected': [
+    'Skipped because players were connected.',
+    'Operazione saltata perché erano presenti giocatori.',
+  ],
+  'automation.reason.occupancy_unknown': [
+    'Skipped because the player count could not be verified.',
+    'Operazione saltata perché non è stato possibile verificare il numero di giocatori.',
+  ],
+  'backup.verify.action': ['Verify recovery point', 'Verifica punto di ripristino'],
+  'backup.verify.pending': ['Checking the backup archive…', 'Verifica dell’archivio in corso…'],
+  'backup.verify.verified': [
+    'Archive integrity and checkpoint contents verified.',
+    'Integrità dell’archivio e contenuto del checkpoint verificati.',
+  ],
+  'backup.verify.incomplete': [
+    'Archive integrity verified. Some world headers use an unsupported version.',
+    'Integrità dell’archivio verificata. Alcuni mondi usano una versione di intestazione non supportata.',
+  ],
+  'backup.verify.unsupported-format': [
+    'This archive format is unsupported. Wings tar.gz archives can be verified.',
+    'Il formato di questo archivio non è supportato. La verifica supporta gli archivi tar.gz di Wings.',
+  ],
+  'backup.verify.unsupported-checksum': [
+    'This backup uses an unsupported checksum.',
+    'Questo backup usa un checksum non supportato.',
+  ],
+  'backup.verify.checksum-mismatch': [
+    'The downloaded archive does not match the provider checksum or size.',
+    'Il checksum o la dimensione dell’archivio scaricato differisce dai dati del provider.',
+  ],
+  'backup.verify.invalid-archive': [
+    'The archive contains invalid, duplicate or unsafe entries, or cannot be extracted.',
+    'L’archivio contiene voci non valide, duplicate o non sicure, oppure non può essere estratto.',
+  ],
+  'backup.verify.inventory-mismatch': [
+    'The extracted files differ from the checkpoint inventory.',
+    'I file estratti differiscono dall’inventario del checkpoint.',
+  ],
+  'backup.verify.invalid-save': [
+    'A world save has a damaged header.',
+    'Un salvataggio contiene un’intestazione danneggiata.',
+  ],
+  'backup.verify.limit-exceeded': [
+    'The archive exceeds the file verification limits.',
+    'L’archivio supera i limiti di verifica dei file.',
+  ],
+  'backup.verify.totals': [
+    '{files} files · {size} · {headers} world headers verified',
+    '{files} file · {size} · {headers} intestazioni di mondi verificate',
+  ],
+  'backup.verify.scope': [
+    'The check uses an isolated extraction. Starting a world requires an in-game test.',
+    'La verifica usa una copia estratta in isolamento. L’avvio di un mondo richiede una prova in gioco.',
+  ],
+  'backup.contents': ['Backup contents', 'Contenuto del backup'],
+  'games.satisfactory.recovery.preset.pre-upgrade': [
+    'Protected pre-upgrade game data',
+    'Dati di gioco protetti prima di un aggiornamento',
+  ],
+  'backup.whenEmpty': [
+    'Skip this backup if players are connected or occupancy cannot be verified',
+    'Salta il backup se ci sono giocatori connessi o se il conteggio non è verificabile',
+  ],
+  'backup.skip.players_connected': [
+    'Backup skipped because players were connected.',
+    'Backup saltato perché erano presenti giocatori.',
+  ],
+  'backup.skip.occupancy_unknown': [
+    'Backup skipped because the player count could not be verified.',
+    'Backup saltato perché non è stato possibile verificare il numero di giocatori.',
+  ],
+  'backup.minAgeDays': [
+    'Minimum age before removal (days)',
+    'Età minima prima della rimozione (giorni)',
+  ],
+  'backup.fullContents': ['All server files', 'Tutti i file del server'],
+  'backup.observed': ['Observed before backup', 'Osservato prima del backup'],
+  'backup.gameBuild': [
+    'Steam build at capture (binaries excluded)',
+    'Build Steam al backup (binari esclusi)',
+  ],
+  'backup.categorySize': ['{count} files · {size}', '{count} file · {size}'],
+  'backup.modVersions': ['Versions in the mod lockfile', 'Versioni nel lockfile delle mod'],
+  'backup.presetRestore': [
+    'Restore {name} over matching files. Other files stay in place.',
+    'Ripristina {name} sovrascrivendo i file corrispondenti. Gli altri file restano al loro posto.',
+  ],
+  'games.satisfactory.recovery.preset.game-data': [
+    'Satisfactory game data',
+    'Dati di gioco di Satisfactory',
+  ],
+  'games.satisfactory.recovery.preset.worlds': ['World saves', 'Salvataggi dei mondi'],
+  'games.satisfactory.recovery.preset.blueprints': ['Blueprints', 'Blueprint'],
+  'games.satisfactory.recovery.preset.settings': [
+    'Game and mod settings',
+    'Impostazioni del gioco e delle mod',
+  ],
+  'games.satisfactory.recovery.preset.mods': ['Installed mod files', 'File delle mod installate'],
+  'games.satisfactory.recovery.preset.other': ['Other save data', 'Altri dati di salvataggio'],
   'backup.integrationDefault': ['Game default', 'Impostazione del gioco'],
   'backup.scheduleStopWarning': [
     'Offline backups may temporarily stop the server. Restart depends on available resources.',

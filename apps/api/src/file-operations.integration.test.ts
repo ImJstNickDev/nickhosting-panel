@@ -16,6 +16,7 @@ let database: Awaited<ReturnType<typeof createTestDatabase>>;
 let f: Awaited<ReturnType<typeof managementFixture>>;
 let serverId: string;
 let app: Hono<{ Variables: Variables }>;
+let actor: AuthContext;
 let files: Map<string, Buffer | null>;
 let service: ManagementRuntime;
 let stage: string;
@@ -42,6 +43,7 @@ beforeEach(async () => {
   operationLogs = [];
   f = await managementFixture(database.db, { interactive: true });
   serverId = await f.server();
+  actor = f.context;
   files = new Map([
     ['source', null],
     ['source/a.txt', Buffer.from('hello')],
@@ -163,7 +165,7 @@ beforeEach(async () => {
   registerServerRoutes(app, {
     db: f.db,
     env: { NH_OBSERVER_ID: 'isolated-observer', NH_FILE_OPERATIONS_ROOT: stage },
-    principal: async () => f.context,
+    principal: async () => actor,
     management: async () => service,
     acquireUploadSlot: () => () => {},
     logger: {
@@ -187,6 +189,67 @@ async function moveFiles(files: { from: string; to: string }[], overwrite?: stri
   });
 }
 describe('file operation handlers with isolated authoritative database', () => {
+  it.each(['write-only', 'read revoked after admission'])(
+    'requires source access before listing or mutating during copy (%s)',
+    async (scenario) => {
+      const member = await managementFixture(f.db, { interactive: true });
+      actor = member.context;
+      const permissions =
+        scenario === 'write-only' ? ['files.write'] : ['files.read', 'files.write'];
+      await f.db
+        .insertInto('server_subusers')
+        .values({
+          server_id: serverId,
+          user_id: actor.subjectUserId,
+          created_by: f.context.actorUserId,
+          permission_keys: JSON.stringify(permissions),
+        })
+        .execute();
+      const write = vi
+        .spyOn(service, 'fileMutationAccess')
+        .mockImplementation(async (current, id, work) => {
+          const server = await authorizeServer(f.db, current, id, 'files.write');
+          await f.db
+            .updateTable('server_subusers')
+            .set({ permission_keys: JSON.stringify(['files.write']) })
+            .where('user_id', '=', current.subjectUserId)
+            .where('server_id', '=', id)
+            .execute();
+          return work('fixture', f.db, current, server);
+        });
+      service.authorizeTransfer = async (
+        current,
+        id,
+        write,
+        _db,
+        _timing,
+        _server,
+        _cleanup,
+        permission,
+      ) => {
+        await authorizeServer(
+          f.db,
+          current,
+          id,
+          permission ?? (write ? 'files.write' : 'files.read'),
+        );
+      };
+      const response = await post('copy', {
+        root: 'source',
+        files: ['a.txt'],
+        destination: 'target',
+        destinationName: 'test.sav',
+      });
+      expect(response.status).toBe(403);
+      expect(await response.json()).toMatchObject({ code: 'forbidden' });
+      expect(write).toHaveBeenCalledTimes(scenario === 'write-only' ? 0 : 1);
+      expect(service.fileDirectoryBatch).not.toHaveBeenCalled();
+      expect(service.adapter.listFiles).not.toHaveBeenCalled();
+      expect(service.adapter.createDirectory).not.toHaveBeenCalled();
+      expect(service.adapter.downloadFile).not.toHaveBeenCalled();
+      expect(service.adapter.uploadFile).not.toHaveBeenCalled();
+    },
+  );
   it('aggregates debug copy phases and exact provider listing counts without paths or content', async () => {
     debugTrace = true;
     const download = vi.mocked(service.adapter.downloadFile).getMockImplementation();
@@ -705,7 +768,7 @@ describe('file operation handlers with isolated authoritative database', () => {
         destination: 'target',
         overwrite: ['target/a.txt'],
       });
-      expect(result.status).toBe(reason === 'protected path' ? 403 : 409);
+      expect(result.status).toBe(403);
       expect(service.adapter.uploadFile).not.toHaveBeenCalled();
       expect(files.get('target/a.txt')?.toString()).toBe('original');
       expect(files.get('source/a.txt')?.toString()).toBe('hello');

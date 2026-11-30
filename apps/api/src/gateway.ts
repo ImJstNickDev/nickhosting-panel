@@ -505,7 +505,7 @@ export function registerGatewayRoutes(
     });
     const [idle] = await Promise.all([
       api.canAutoSleep(state, AbortSignal.timeout(1500)),
-      observeSatisfactorySessions(db, codec, selected, api, () => route(parsed.data)),
+      observeSatisfactorySessions(db, codec, selected, api, () => route(parsed.data), state),
     ]);
     await route(parsed.data);
     return c.json({

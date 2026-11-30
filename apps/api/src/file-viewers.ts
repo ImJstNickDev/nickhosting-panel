@@ -7,6 +7,7 @@ import type { Context, Hono } from 'hono';
 import { z } from 'zod';
 import type { Variables } from './app.js';
 import { streamFileZip } from './file-browsing.js';
+import { fileAttachment } from './file-disposition.js';
 import type { ServerRouteOptions } from './servers.js';
 import { viewerArchivePath } from './viewer-archive.js';
 import { archiveChain, selectArchiveEntries, ViewerArchiveTree } from './viewer-archive-tree.js';
@@ -71,10 +72,6 @@ export async function closeViewerArchives(db: object) {
   sqliteCaches.delete(db);
   subtitleCaches.delete(db);
   await Promise.all([archive?.close(), sqlite?.close(), subtitles?.close()]);
-}
-function disposition(name: string) {
-  const filename = posix.basename(name);
-  return `attachment; filename="${filename.replace(/[^\x20-\x7e]|["\\]/g, '_')}"; filename*=UTF-8''${encodeURIComponent(filename).replace(/['()*]/g, (char) => `%${char.charCodeAt(0).toString(16).toUpperCase()}`)}`;
 }
 type C = Context<{ Variables: Variables }>;
 class ViewerRevisionError extends Error {}
@@ -398,7 +395,7 @@ export function registerFileViewerRoutes(
         const headers = {
           ...viewerHeaders(opened.path, size, range),
           ...(c.req.query('download') === 'true'
-            ? { 'Content-Disposition': disposition(opened.path) }
+            ? { 'Content-Disposition': fileAttachment(opened.path) }
             : {}),
         };
         if (c.req.method === 'HEAD') {
@@ -490,7 +487,7 @@ export function registerFileViewerRoutes(
           {
             headers: {
               'Content-Type': 'application/zip',
-              'Content-Disposition': disposition(filename),
+              'Content-Disposition': fileAttachment(filename),
               'Cache-Control': 'no-store',
               'X-Content-Type-Options': 'nosniff',
             },
@@ -574,7 +571,7 @@ export function registerFileViewerRoutes(
             headers: {
               ...viewerHeaders(entry, file.size, range),
               ...(c.req.query('download') === 'true'
-                ? { 'Content-Disposition': disposition(entry) }
+                ? { 'Content-Disposition': fileAttachment(entry) }
                 : {}),
             },
           },

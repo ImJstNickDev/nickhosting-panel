@@ -67,6 +67,12 @@ export function JobPage({ jobId: explicitId }: { jobId?: string } = {}) {
       actions={<Link to="/activity">{t('web.activity')}</Link>}
     >
       <Section title={t(data.provisioning?.workflow?.titleKey ?? actionKey(data.action))}>
+        {data.maintenanceSkippedReason && (
+          <p>
+            {t(`automation.reason.${data.maintenanceSkippedReason}`)}
+            {data.maintenanceSafetySaveConfirmed && <> {t('automation.maintenanceSaveKept')}</>}
+          </p>
+        )}
         {data.serverId && (
           <p>
             <Link to={`/servers/${data.serverId}`}>{data.serverName}</Link>
@@ -76,7 +82,11 @@ export function JobPage({ jobId: explicitId }: { jobId?: string } = {}) {
           values={[
             [
               t('web.status'),
-              <Badge key="state" value={presented.value} label={t(presented.labelKey)} />,
+              <Badge
+                key="state"
+                value={data.maintenanceSkippedReason ? 'skipped' : presented.value}
+                label={data.maintenanceSkippedReason ? undefined : t(presented.labelKey)}
+              />,
             ],
             [t('web.created'), <Time key="created" value={data.createdAt} />],
             [t('web.updated'), <Time key="updated" value={data.updatedAt} />],

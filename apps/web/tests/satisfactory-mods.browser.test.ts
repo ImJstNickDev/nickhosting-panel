@@ -296,9 +296,13 @@ it('connects a write-only token, updates server and advanced options with acknow
   ).toBeVisible();
   expect(mutations).toEqual([
     { token: secret },
-    { options: { 'FG.DSAutoPause': 'true' } },
+    {
+      options: { 'FG.DSAutoPause': 'true' },
+      expected: { 'FG.DSAutoPause': { value: 'false', pending: null } },
+    },
     {
       settings: { 'FG.GameRules.NoBuildCost': 'True' },
+      expected: { 'FG.GameRules.NoBuildCost': { value: 'False', pending: null } },
       expectedSessionName: 'Factory',
       confirmEnable: true,
     },
@@ -485,6 +489,9 @@ it('imports an SMM profile during external management and reconciles before fini
     });
   });
   await page.goto(`${origin}satisfactory-fixture`);
+  await check(
+    page.getByRole('button', { name: 'Connect Satisfactory Mod Manager', exact: true }),
+  ).toBeVisible();
   await page.getByRole('button', { name: 'Connect Satisfactory Mod Manager', exact: true }).click();
   await page.getByRole('button', { name: 'Stop and enable SMM management', exact: true }).click();
   const confirm = page.getByRole('dialog', { name: 'Switch to SMM management?' });
@@ -1517,4 +1524,158 @@ it('saves Satisfactory installation retry limits and respects the environment lo
   } finally {
     await context.close();
   }
+});
+
+it('reviews an offline settings draft on wake and blocks applying stale observed values', async () => {
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
+  const page = await context.newPage();
+  const writes: unknown[] = [];
+  const reads: string[] = [];
+  let quality = '1';
+  const options = () => ({
+    serverOptions: {
+      'FG.NetworkQuality': quality,
+      'FG.WeatherPreset': '0',
+      'FG.ServerRestartTimeSlot': '1440.0',
+    },
+    pendingServerOptions: {},
+  });
+  const advanced = {
+    sessionName: null,
+    creativeModeEnabled: true,
+    advancedGameSettings: { 'FG.GameRules.NoBuildCost': 'False' },
+  };
+  await page.route('**/v1/**', async (route) => {
+    const path = new URL(route.request().url()).pathname;
+    if (route.request().method() === 'PUT') {
+      writes.push(route.request().postDataJSON());
+      return route.fulfill({ status: 204 });
+    }
+    reads.push(path);
+    const observedAt = '2026-11-30T12:00:00Z';
+    const json = path.endsWith('/settings-observation')
+      ? { options: { ...options(), observedAt }, advanced: { ...advanced, observedAt } }
+      : path.endsWith('/options')
+        ? options()
+        : path.endsWith('/advanced-settings')
+          ? { ...advanced, sessionName: 'Factory' }
+          : { configured: true };
+    return route.fulfill({ json });
+  });
+  await page.goto(`${origin}satisfactory-fixture?settings&offline`);
+  const control = page.getByLabel('Network quality', { exact: true });
+  await check(control).toHaveValue('1');
+  await check(page.getByLabel('Build without material costs', { exact: true })).toBeDisabled();
+  await control.selectOption('3');
+  await check(page.getByText('Changes to apply', { exact: true })).toBeVisible();
+  const save = control
+    .locator('xpath=ancestor::form')
+    .getByRole('button', { name: 'Save changes', exact: true });
+  await check(save).toBeDisabled();
+  expect(
+    reads.some((path) => path.endsWith('/options') || path.endsWith('/advanced-settings')),
+  ).toBe(false);
+  quality = '2';
+  await page.evaluate(() =>
+    window.dispatchEvent(new CustomEvent('fixture-runtime', { detail: 'running' })),
+  );
+  await check(page.getByRole('alert')).toContainText('Settings changed on the server');
+  await check(save).toBeDisabled();
+  expect(writes).toEqual([]);
+  await control
+    .locator('xpath=ancestor::form')
+    .getByRole('button', { name: 'Cancel', exact: true })
+    .click();
+  await check(control).toHaveValue('2');
+  await control.selectOption('3');
+  await save.click();
+  await check.poll(() => writes.length).toBe(1);
+  expect(writes[0]).toEqual({
+    options: { 'FG.NetworkQuality': '3' },
+    expected: { 'FG.NetworkQuality': { value: '2', pending: null } },
+  });
+  await context.close();
+});
+
+it('discards an unsaved settings draft across a support identity change and prevents an invalid bounded edit', async () => {
+  const context = await browser.newContext(),
+    page = await context.newPage();
+  const writes: unknown[] = [];
+  await page.route('**/v1/**', async (route) => {
+    const path = new URL(route.request().url()).pathname;
+    if (route.request().method() === 'PUT') {
+      writes.push(route.request().postDataJSON());
+      return route.fulfill({ status: 204 });
+    }
+    return route.fulfill({
+      json: path.endsWith('/options')
+        ? { serverOptions: { 'FG.AutosaveInterval': '300' }, pendingServerOptions: {} }
+        : path.endsWith('/advanced-settings')
+          ? { sessionName: 'Factory', creativeModeEnabled: false, advancedGameSettings: {} }
+          : { configured: true },
+    });
+  });
+  try {
+    await page.goto(`${origin}satisfactory-fixture?settings`);
+    const control = page.getByLabel('Autosave interval (seconds)', { exact: true }),
+      form = control.locator('xpath=ancestor::form'),
+      save = form.getByRole('button', { name: 'Save changes', exact: true });
+    await control.fill('7201');
+    await check(save).toBeDisabled();
+    await control.fill('240');
+    await check(save).toBeEnabled();
+    await page.evaluate(
+      "import('/src/api/client.ts').then(({queryClient:c})=>{const s=c.getQueryData(['session']);c.setQueryData(['session'],{...s,context:{...s.context,sessionType:'support',support:{id:'another'}}})})",
+    );
+    await check(control).toHaveValue('300');
+    await check(save).toBeDisabled();
+    expect(writes).toEqual([]);
+  } finally {
+    await context.close();
+  }
+});
+
+it('compares a local client profile against file inventory in the Profiles dialog', async () => {
+  const page = await browser.newPage({ viewport: { width: 950, height: 800 } });
+  const writes: string[] = [];
+  await page.route('**/v1/**', async (route) => {
+    const req = route.request(),
+      path = new URL(req.url()).pathname;
+    if (req.method() !== 'GET') writes.push(path);
+    if (path.endsWith('/catalog')) return route.fulfill({ json: { total: 0, items: [] } });
+    if (path.endsWith('/inventory'))
+      return route.fulfill({
+        json: {
+          ...emptyInventory(),
+          items: [
+            {
+              reference: 'Example',
+              name: 'Example',
+              folder: 'Example',
+              version: '1.2.3',
+              dependencies: [],
+            },
+          ],
+        },
+      });
+    return route.fulfill({ json: emptySnapshot() });
+  });
+  await page.goto(origin + 'satisfactory-fixture');
+  await page.getByRole('button', { name: 'Profiles', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'Profiles', exact: true });
+  await dialog.getByLabel('Compare a client profile with installed mods').setInputFiles({
+    name: 'client.smmprofile',
+    mimeType: 'application/json',
+    buffer: Buffer.from(
+      JSON.stringify({
+        profile: {
+          name: 'Factory workstation',
+          mods: { Example: { version: '^1.0.0', enabled: true } },
+        },
+      }),
+    ),
+  });
+  await check(dialog.getByText('Installed version satisfies the profile policy')).toBeVisible();
+  expect(writes).toEqual([]);
+  await page.close();
 });

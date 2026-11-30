@@ -2,6 +2,7 @@ import { DomainError } from '@nickhosting/core';
 import { z } from 'zod';
 import { satisfactoryApiError } from './api-errors.js';
 import { type SatisfactorySessionEvent, streamSatisfactorySessions } from './sessions-stream.js';
+import type { SatisfactoryStartingLocation } from './world-paths.js';
 
 export {
   type SatisfactoryGameState,
@@ -129,14 +130,18 @@ export class SatisfactoryApi {
     if (!/^[a-zA-Z0-9_-]{1,80}$/.test(name)) throw new DomainError('validation_failed');
     await this.call('SaveGame', { SaveName: name }, signal);
   }
-  async createWorld(sessionName: string, signal?: AbortSignal): Promise<void> {
+  async createWorld(
+    sessionName: string,
+    signal?: AbortSignal,
+    startingLocation: SatisfactoryStartingLocation = '',
+  ): Promise<void> {
     await this.call(
       'CreateNewGame',
       {
         NewGameData: {
           SessionName: sessionName,
-          StartingLocation: '',
-          SkipOnboarding: true,
+          StartingLocation: startingLocation,
+          bSkipOnboarding: true,
           AdvancedGameSettings: {},
           CustomOptionsOnlyForModding: {},
         },

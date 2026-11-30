@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest';
 import {
+  checkSatisfactorySettings,
   satisfactoryAdvancedSettingsSchema,
   satisfactoryAdvancedSettingsUpdateSchema,
 } from './settings.js';
@@ -43,4 +44,53 @@ it('requires bounded nonempty updates and explicit boolean enable consent', () =
         ...input,
       }).success,
     ).toBe(false);
+});
+
+it('revalidates each reviewed base and queued value and rejects an unknown target or invalid control value', () => {
+  const values = {
+    'FG.NetworkQuality': '1',
+    Custom: 'abc',
+    'FG.AutosaveInterval': '300.0',
+    'FG.ServerRestartTimeSlot': '1440.0',
+  };
+  const expected = { 'FG.NetworkQuality': { value: '1', pending: null } };
+  expect(() =>
+    checkSatisfactorySettings({ 'FG.NetworkQuality': '2' }, values, {}, expected),
+  ).not.toThrow();
+  expect(() =>
+    checkSatisfactorySettings(
+      { 'FG.NetworkQuality': '2' },
+      values,
+      { 'FG.NetworkQuality': '3' },
+      expected,
+    ),
+  ).toThrow();
+  expect(() =>
+    checkSatisfactorySettings(
+      { 'FG.NetworkQuality': '2' },
+      { ...values, 'FG.NetworkQuality': '0' },
+      {},
+      expected,
+    ),
+  ).toThrow();
+  const invalidCases: Record<string, string>[] = [
+    { Unobserved: 'text' },
+    { 'FG.NetworkQuality': '9' },
+    { 'FG.AutosaveInterval': '-2' },
+    { 'FG.ServerRestartTimeSlot': '1440.5' },
+  ];
+  for (const changes of invalidCases) {
+    expect(() => checkSatisfactorySettings(changes, values, {})).toThrow();
+  }
+  expect(() =>
+    checkSatisfactorySettings(
+      {
+        Custom: 'unmapped text',
+        'FG.ServerRestartTimeSlot': '1440',
+        'FG.AutosaveInterval': '7200',
+      },
+      values,
+      {},
+    ),
+  ).not.toThrow();
 });

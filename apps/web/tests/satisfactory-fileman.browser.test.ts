@@ -303,6 +303,26 @@ it('uses actual Fileman navigation and compiled Satisfactory viewer with bounded
       path: 'test-results/satisfactory-compare-mobile-it.png',
       fullPage: true,
     });
+    const layout = Buffer.alloc(24);
+    for (const [i, value] of [2, 46, 400001, 4, 4, 4].entries()) layout.writeInt32LE(value, i * 4);
+    files.set('Steel line.sbp', layout);
+    files.set('Steel line.sbpcfg', Buffer.alloc(8));
+    await page.goto(`${base}?directory=&file=Steel+line.sbp`);
+    const blueprint = page.locator('.satisfactory-blueprint-viewer');
+    await browserExpect(blueprint).toContainText('Steel line.sbpcfg');
+    await browserExpect(blueprint).toContainText('4 × 4 × 4');
+    expect(
+      (await new AxeBuilder({ page }).include('.satisfactory-blueprint-viewer').analyze())
+        .violations,
+    ).toEqual([]);
+    await page.screenshot({
+      path: 'test-results/satisfactory-blueprint-viewer-mobile-it.png',
+      fullPage: true,
+    });
+    await page.goto(`${base}?directory=&file=Missing.sbp`);
+    await browserExpect(page.getByRole('alert')).toBeVisible();
+    await browserExpect(blueprint).toHaveCount(0);
+    await page.goto('about:blank');
     expect(
       await harness.database.db
         .selectFrom('server_operations')

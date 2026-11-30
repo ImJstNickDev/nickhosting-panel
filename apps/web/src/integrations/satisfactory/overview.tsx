@@ -11,7 +11,12 @@ import { useFormat, useLocale, useT } from '../../app/i18n.js';
 import { Details, ErrorNotice } from '../../components/ui.js';
 import { IconAction } from '../../components/workspace-controls.js';
 import type { GameSectionViewProps } from '../../features/game-section-view.js';
+import { fileDirectoryQuery } from '../../features/service-contracts.js';
 import { FicsitHeader, FicsitUpdated } from './ficsit.js';
+import { SatisfactoryNotificationPreference } from './notifications.js';
+import { OverviewTools } from './overview-tools.js';
+import { StartupDiagnostics } from './startup-diagnostics.js';
+import { GameStorageDiagnostics } from './storage-diagnostics.js';
 import './overview.css';
 
 type Overview = {
@@ -30,8 +35,9 @@ export function SatisfactoryOverviewSection(props: GameSectionViewProps) {
     return () => window.clearInterval(timer);
   }, []);
   const key = (name: string) => `games.satisfactory.overview.${name}`;
+  const identity = fileDirectoryQuery(props.serverId, '').queryKey[3];
   const query = useQuery({
-    queryKey: ['satisfactory-overview', props.serverId, props.runtimeState],
+    queryKey: ['satisfactory-overview', props.serverId, props.runtimeState, identity],
     queryFn: ({ signal }) =>
       api<Overview>(`/v1/servers/${encodeURIComponent(props.serverId)}/satisfactory/api/overview`, {
         signal,
@@ -105,32 +111,54 @@ export function SatisfactoryOverviewSection(props: GameSectionViewProps) {
           )}
         </>
       )}
+      <OverviewTools
+        key={JSON.stringify([props.serverId, identity, props.permissionKeys])}
+        id={props.serverId}
+        grants={props.permissionKeys}
+        live={source === 'live'}
+        players={state?.numConnectedPlayers ?? 0}
+      />
       <FicsitUpdated>
-        {timestamp && Number.isFinite(observedAt) && (
-          <time dateTime={timestamp} title={format.date(timestamp)}>
-            {t(key('lastUpdated'), { time: relative })}
-          </time>
-        )}
-        <IconAction
-          label={t(key('refresh'))}
-          disabled={query.isFetching}
-          onClick={() => void query.refetch()}
-        >
-          <svg
-            width="16"
-            height="16"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="1.7"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            aria-hidden="true"
+        <div className="sf-overview-shortcuts">
+          {props.permissionKeys.includes('activity.read') && (
+            <SatisfactoryNotificationPreference serverId={props.serverId} />
+          )}
+          {props.permissionKeys.includes('files.read') &&
+            props.permissionKeys.includes('game.satisfactory.diagnostics.read') && (
+              <GameStorageDiagnostics serverId={props.serverId} />
+            )}
+          {props.permissionKeys.includes('activity.read') &&
+            props.permissionKeys.includes('game.satisfactory.diagnostics.read') && (
+              <StartupDiagnostics serverId={props.serverId} />
+            )}
+        </div>
+        <div className="sf-overview-updated">
+          {timestamp && Number.isFinite(observedAt) && (
+            <time dateTime={timestamp} title={format.date(timestamp)}>
+              {t(key('lastUpdated'), { time: relative })}
+            </time>
+          )}
+          <IconAction
+            label={t(key('refresh'))}
+            disabled={query.isFetching}
+            onClick={() => void query.refetch()}
           >
-            <path d="M20 7v5h-5M4 17v-5h5" />
-            <path d="M6.1 7a7 7 0 0 1 11.6-1L20 9M4 15l2.3 3A7 7 0 0 0 17.9 17" />
-          </svg>
-        </IconAction>
+            <svg
+              width="16"
+              height="16"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.7"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M20 7v5h-5M4 17v-5h5" />
+              <path d="M6.1 7a7 7 0 0 1 11.6-1L20 9M4 15l2.3 3A7 7 0 0 0 17.9 17" />
+            </svg>
+          </IconAction>
+        </div>
       </FicsitUpdated>
     </section>
   );

@@ -209,7 +209,13 @@ export async function reserveContentStaging(
       if (!content?.command) throw new DomainError('forbidden');
       for (const permission of minecraftContentPermissionKeys(content.command))
         await authorizeServer(tx, context, serverId, permission);
-    } else await authorizeServer(tx, context, serverId, 'server:manage');
+    } else
+      await authorizeServer(
+        tx,
+        context,
+        serverId,
+        job.action === 'satisfactory-content' ? 'game.satisfactory.mods.write' : 'server:manage',
+      );
     const { values } = await getSettings(tx, env);
     const root = contentStorageRoot(values.contentWorkRoot, env);
     const bytes = BigInt(expandedBytes) + 65536n;

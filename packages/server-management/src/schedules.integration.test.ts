@@ -9,10 +9,14 @@ import type {
   Resources,
 } from '@nickhosting/pterodactyl-adapter';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { satisfactorySaveDirectory } from '../../../games/satisfactory/src/world-paths.js';
 import { reserveStart } from './admission.js';
 import { setGatewayPolicy } from './gateway-orchestration.js';
 import { type LifecycleOptions, processServerOperation } from './lifecycle.js';
+import { getPlatformJob } from './platform-queries.js';
+import { enqueueServerOperation } from './registry.js';
 import { authorizeQueuedEffect } from './runtime.js';
+import { captureSatisfactorySafetySave } from './satisfactory-save-retention.js';
 import {
   createSchedule,
   deleteSchedule,
@@ -161,7 +165,7 @@ async function jobOf(scheduleId: string) {
   return job;
 }
 
-async function lifecycleFixture() {
+async function lifecycleFixture(running = false) {
   const server = await f.db
     .selectFrom('managed_servers')
     .selectAll()
@@ -207,8 +211,8 @@ async function lifecycleFixture() {
     created_at: new Date().toISOString(),
     updated_at: new Date().toISOString(),
   };
-  let state: Resources['current_state'] = 'offline';
-  let processStart: string | null = null;
+  let state: Resources['current_state'] = running ? 'running' : 'offline';
+  let processStart: string | null = running ? new Date(Date.now() - 10000).toISOString() : null;
   let processClock = new Date();
   const power = vi.fn(async () => {
     state = 'running';
@@ -1225,5 +1229,277 @@ it('confirmed scheduled shutdown returns to sleeping and allows the next admitte
   expect(await due()).toEqual({ dispatched: 1, skipped: 0 });
   await expect(authorizeQueuedEffect(f.db, await jobOf(next.id), serverId)).resolves.toMatchObject({
     sessionType: 'regular',
+  });
+});
+
+describe('compiled Satisfactory maintenance schedules', () => {
+  async function bindGame(running = true) {
+    await allowStarts();
+    await f.db
+      .insertInto('game_integrations')
+      .values({ id: 'satisfactory', version: '1', manifest: {} })
+      .onConflict((c) => c.column('id').doNothing())
+      .execute();
+    await f.db
+      .updateTable('runtime_egg_mappings')
+      .set({ game_id: 'satisfactory', runtime_id: 'dedicated' })
+      .where('id', '=', f.mappingId)
+      .execute();
+    await f.db
+      .updateTable('managed_servers')
+      .set({
+        intent: 'auto_wake_enabled',
+        runtime_state: running ? 'running' : 'offline',
+        readiness: running ? 'ready' : 'unknown',
+      })
+      .where('id', '=', serverId)
+      .execute();
+    if (running)
+      await f.db
+        .insertInto('resource_reservations')
+        .values({
+          server_id: serverId,
+          owner_id: f.context.subjectUserId,
+          physical_host_id: f.hostId,
+          memory_mib: 128,
+          physical_memory_mib: 148,
+          cpu_percent: 100,
+          operation_id: randomUUID(),
+          state: 'running',
+        })
+        .execute();
+  }
+  const state = async () => ({
+    gateway: await f.db
+      .selectFrom('gateway_server_states')
+      .select(['generation', 'state', 'sleep_job_id', 'wake_job_id'])
+      .where('server_id', '=', serverId)
+      .executeTakeFirstOrThrow(),
+    server: await f.db
+      .selectFrom('managed_servers')
+      .select(['intent', 'automatic_starts_paused'])
+      .where('id', '=', serverId)
+      .executeTakeFirstOrThrow(),
+    reservation: await f.db
+      .selectFrom('resource_reservations')
+      .select(['operation_id', 'state'])
+      .where('server_id', '=', serverId)
+      .executeTakeFirst(),
+  });
+  it('pins the declared checkpoint, rejects mismatches and recovers its single scheduled job', async () => {
+    await expect(
+      create({ action: 'backup', integrationAction: 'satisfactory-checkpoint' }),
+    ).rejects.toMatchObject({ code: 'validation_failed' });
+    await bindGame(false);
+    await expect(
+      create({ action: 'stop', integrationAction: 'satisfactory-restart-when-empty' }),
+    ).rejects.toMatchObject({ code: 'validation_failed' });
+    await expect(
+      create({
+        action: 'backup',
+        integrationAction: 'satisfactory-checkpoint',
+        backupOptions: { preset: 'mods' },
+      }),
+    ).rejects.toMatchObject({ code: 'validation_failed' });
+    const schedule = await create({
+      action: 'backup',
+      integrationAction: 'satisfactory-checkpoint',
+    });
+    expect(schedule.backupOptions).toMatchObject({ preset: 'game-data' });
+    await Promise.all([due(), due()]);
+    const { items } = await outcomes(schedule.id);
+    expect(items).toHaveLength(1);
+    const job = await jobOf(schedule.id);
+    await expect(authorizeQueuedEffect(f.db, job, serverId)).resolves.toBeTruthy();
+    const operation = await f.db
+      .selectFrom('server_operations')
+      .select('plan')
+      .where('job_id', '=', job)
+      .executeTakeFirstOrThrow();
+    expect(operation.plan.backupOptions).toMatchObject({ preset: 'game-data' });
+  });
+  it.each([
+    ['stop', 0, 1, 'players_connected'],
+    ['stop', 1, 0, 'players_connected'],
+    ['stop', 0, null, 'occupancy_unknown'],
+    ['restart', 1, 0, 'players_connected'],
+    ['restart', 0, 1, 'players_connected'],
+    ['restart', null, 0, 'occupancy_unknown'],
+    ['stop', 0, 0, null],
+    ['restart', 0, 0, null],
+  ] as const)('handles %s with counts %s then %s', async (action, first, second, expected) => {
+    await bindGame();
+    const previous = await state();
+    const schedule = await create({
+      action,
+      integrationAction: `satisfactory-${action}-when-empty`,
+    });
+    await due();
+    const job = await jobOf(schedule.id);
+    expect(await state()).toEqual(previous);
+    const life = await lifecycleFixture(true);
+    const steps: string[] = [];
+    const count = vi.fn(async () => {
+      const value = steps.length ? second : first;
+      steps.push('occupancy');
+      return value;
+    });
+    life.options.maintenancePlayerCount = count;
+    const saveRoot = `${satisfactorySaveDirectory}/server`;
+    const saveName = `nh-stop-${job}`;
+    const bytes = Buffer.from('scheduled maintenance fixture');
+    const modified = new Date().toISOString();
+    life.options.adapter.listFiles = async (_identifier, directory = '') => {
+      const isFile = directory === saveRoot;
+      if (isFile && second === null) return []; // Native save acknowledged, file not verified.
+      return [
+        {
+          name: isFile
+            ? `${saveName}.sav`
+            : (saveRoot.slice(directory.length ? directory.length + 1 : 0).split('/')[0] ?? ''),
+          mode: isFile ? '-rw-r--r--' : 'drwxr-xr-x',
+          size: isFile ? bytes.length : 0,
+          is_file: isFile,
+          is_symlink: false,
+          mimetype: 'application/octet-stream',
+          created_at: modified,
+          modified_at: modified,
+        },
+      ];
+    };
+    life.options.adapter.downloadFile = async () => ({
+      body: new Blob([bytes]).stream(),
+      contentType: 'application/octet-stream',
+    });
+    const prepare = vi.fn<NonNullable<LifecycleOptions['prepareGameStop']>>(async (context) => {
+      // The native API has acknowledged SaveGame. Use the actual filesystem
+      // fingerprint and persistent receipt path from this point onward.
+      steps.push('save');
+      await captureSatisfactorySafetySave(context, 'Maintenance world', saveName);
+    });
+    life.options.prepareGameStop = prepare;
+    let result = await life.process(job);
+    expect(prepare).toHaveBeenCalledTimes(first === 0 ? 1 : 0);
+    expect(steps).toEqual(first === 0 ? ['occupancy', 'save', 'occupancy'] : ['occupancy']);
+    if (expected) {
+      expect(result).toBe('succeeded');
+      expect(await state()).toEqual(previous);
+      expect(life.power).not.toHaveBeenCalled();
+      expect(await life.options.adapter.getResources('fixture')).toMatchObject({
+        current_state: 'running',
+      });
+      expect((await outcomes(schedule.id)).items[0]).toMatchObject({
+        status: 'skipped',
+        reason: expected,
+        jobId: job,
+        maintenanceSafetySaveConfirmed: first === 0 && second === 1,
+      });
+      const receipt = await f.db
+        .selectFrom('satisfactory_safety_saves')
+        .select(['save_name', 'size'])
+        .where('server_id', '=', serverId)
+        .where('job_id', '=', job)
+        .executeTakeFirst();
+      if (first === 0 && second === 1)
+        expect(receipt).toMatchObject({ save_name: saveName, size: String(bytes.length) });
+      else expect(receipt).toBeUndefined();
+      expect(await getPlatformJob(f.db, f.context, job)).toMatchObject({
+        maintenanceSkippedReason: expected,
+        maintenanceSafetySaveConfirmed: Boolean(receipt),
+      });
+      expect((await listSchedules(f.db, f.context, serverId))[0]?.lastOutcome).toMatchObject({
+        status: 'skipped',
+        reason: expected,
+      });
+    } else {
+      if (result === 'waiting') result = await life.process(job);
+      expect(result).toBe('succeeded');
+      const next = await state();
+      if (action === 'stop') {
+        expect(next.server.intent).toBe('sleeping');
+        expect(next.reservation).toBeUndefined();
+      } else {
+        expect(life.power).toHaveBeenCalledOnce();
+        expect(next.gateway.generation).not.toBe(previous.gateway.generation);
+      }
+      expect(count).toHaveBeenCalledTimes(2);
+      expect((await outcomes(schedule.id)).items[0]).toMatchObject({
+        status: 'dispatched',
+        jobState: 'succeeded',
+      });
+    }
+  });
+  it.each(['restart', 'stop'] as const)(
+    'rejects a revoked %s at the final handoff, before any provider power or gateway change',
+    async (action) => {
+      await bindGame();
+      const previous = await state();
+      const definition = `satisfactory-${action}-when-empty`;
+      const schedule = await create({ action, integrationAction: definition });
+      await due();
+      const job = await jobOf(schedule.id);
+      const life = await lifecycleFixture(true);
+      let observations = 0;
+      life.options.maintenancePlayerCount = async () => {
+        if (++observations === 2)
+          await updateSchedule(f.db, f.context, serverId, schedule.id, {
+            ...input({ action, integrationAction: definition, enabled: false }),
+            revision: schedule.revision,
+          });
+        return 0;
+      };
+      expect(await life.process(job)).toBe('failed');
+      expect(observations).toBe(2);
+      expect(life.power).not.toHaveBeenCalled();
+      expect(await state()).toEqual(previous);
+      expect((await outcomes(schedule.id)).items[0]).toMatchObject({
+        jobState: 'failed',
+        errorCode: 'forbidden',
+        effectState: 'none',
+      });
+    },
+  );
+  it('preserves a manual stop decision taken between the two native player observations', async () => {
+    await bindGame();
+    const previous = await state();
+    const schedule = await create({
+      action: 'restart',
+      integrationAction: 'satisfactory-restart-when-empty',
+    });
+    await due();
+    const job = await jobOf(schedule.id),
+      life = await lifecycleFixture(true);
+    let count = 0;
+    life.options.maintenancePlayerCount = async () => {
+      if (++count === 2)
+        await expect(
+          enqueueServerOperation(f.db, f.context, serverId, {
+            action: 'stop',
+            idempotencyKey: randomUUID(),
+          }),
+        ).rejects.toMatchObject({ code: 'conflict' });
+      return 0;
+    };
+    expect(await life.process(job)).toBe('failed');
+    const after = await state();
+    expect(life.power).not.toHaveBeenCalled();
+    expect(after.server.intent).toBe('manually_stopped');
+    expect(after.gateway.generation).not.toBe(previous.gateway.generation);
+    expect(after.reservation).toEqual(previous.reservation);
+    expect((await outcomes(schedule.id)).items[0]).toMatchObject({
+      jobState: 'failed',
+      errorCode: 'forbidden',
+      effectState: 'none',
+    });
+  });
+  it('skips an offline maintenance window', async () => {
+    await bindGame(false);
+    const off = await create({ action: 'stop', integrationAction: 'satisfactory-stop-when-empty' });
+    await due();
+    expect((await outcomes(off.id)).items[0]).toMatchObject({
+      status: 'skipped',
+      reason: 'maintenance_inactive',
+      jobId: null,
+    });
   });
 });

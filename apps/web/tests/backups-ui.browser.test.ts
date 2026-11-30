@@ -10,6 +10,10 @@ import {
 } from '@playwright/test';
 import { createServer, type ViteDevServer } from 'vite';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { satisfactoryBackupPresets } from '../../../games/satisfactory/src/backup-presets.js';
+import { satisfactoryManifest } from '../../../games/satisfactory/src/manifest.js';
+import type { SatisfactoryRecoveryPoint } from '../../../games/satisfactory/src/recovery.js';
+import { backupPresetIgnored } from '../../../packages/game-sdk/src/backup-presets.js';
 
 const screenshots = '.codex/local/m5-browser/screenshots';
 const fixture = (number = 1) => ({
@@ -17,7 +21,8 @@ const fixture = (number = 1) => ({
   name: number === 1 ? 'Before world update' : 'Weekly snapshot',
   is_successful: true,
   is_locked: number === 2,
-  ignored_files: [],
+  ignored_files: [] as string[],
+  satisfactoryCheckpoint: undefined as SatisfactoryRecoveryPoint | undefined,
   checksum: 'fixture',
   bytes: 157286400,
   created_at: '2026-10-16T12:00:00Z',
@@ -169,7 +174,10 @@ describe('Backups interface (isolated API responses, real rendered component)', 
               canCreate: manage,
               canRestore: manage && !running,
               limit,
-              policy: { offline: required ? 'required' : 'recommended' },
+              policy: {
+                offline: required ? 'required' : 'recommended',
+                ...(required ? { presets: satisfactoryBackupPresets } : {}),
+              },
               events: true,
             },
           },
@@ -179,6 +187,7 @@ describe('Backups interface (isolated API responses, real rendered component)', 
           json: {
             name: 'Fixture server',
             capabilities: { backups: true },
+            ...(required ? { scheduleActions: satisfactoryManifest.scheduleActions } : {}),
             permissions: { manage },
             permissionKeys:
               permissionKeys ??
@@ -391,6 +400,65 @@ describe('Backups interface (isolated API responses, real rendered component)', 
     });
   });
 
+  it('opens a verified checkpoint while running, then previews and requests a preserving restore offline', async () => {
+    required = true;
+    running = true;
+    permissionKeys = [
+      'backups.read',
+      'backups.restore',
+      'backups.download',
+      'game.satisfactory.diagnostics.read',
+    ];
+    await page.route('**/satisfactory/backups/*/verify', (route) =>
+      route.fulfill({
+        json: {
+          status: 'verified',
+          files: 2,
+          bytes: 1024,
+          checkedHeaders: 2,
+          unsupportedHeaders: 0,
+        },
+      }),
+    );
+    const backup = backups[0]!;
+    backup.satisfactoryCheckpoint = {
+      version: 1,
+      preset: 'worlds',
+      observedAt: '2026-11-18T12:00:00Z',
+      gameBuild: 424242,
+      modProfileId: null,
+      modRevision: null,
+      lockedMods: null,
+      groups: [{ id: 'worlds', files: 2, bytes: 1024 }],
+    };
+    backup.ignored_files = backupPresetIgnored(
+      satisfactoryBackupPresets.find((item) => item.id === 'worlds')!.paths,
+    ).split('\n');
+    await open();
+    await page.getByRole('button', { name: 'Before world update', exact: true }).click();
+    const dialog = page.getByRole('dialog');
+    await check(dialog.getByText('World saves').first()).toBeVisible();
+    await check(dialog.getByText('424242')).toBeVisible();
+    await dialog.getByRole('button', { name: 'Verify recovery point' }).click();
+    await check(
+      dialog.getByText('Archive integrity and checkpoint contents verified.'),
+    ).toBeVisible();
+    await check(dialog.getByText(/2 world headers verified/)).toBeVisible();
+
+    await page.keyboard.press('Escape');
+    running = false;
+    await page.reload();
+    await page.getByRole('button', { name: 'Restore Before world update' }).click();
+    await check(dialog.getByRole('radio')).toHaveCount(0);
+    await check(dialog.getByText('2 files · 1 KiB')).toBeVisible();
+    await dialog.getByRole('button', { name: 'Restore', exact: true }).click();
+    await check.poll(() => writes.length).toBe(1);
+    expect(writes[0]?.body).toMatchObject({
+      action: 'restore',
+      truncate: false,
+      backupId: backup.uuid,
+    });
+  });
   it('renames, locks/unlocks and confirms deletion without false success', async () => {
     await open();
     await page.getByRole('button', { name: 'Rename Before world update' }).click();
@@ -531,6 +599,78 @@ describe('Backups interface (isolated API responses, real rendered component)', 
     expect(writes[0]?.body).toMatchObject({ action: 'backup', mode: 'live', isLocked: false });
   });
 
+  it('offers compiled maintenance actions and serializes the selected guarded operation', async () => {
+    required = true;
+    permissionKeys = [
+      'backups.read',
+      'backups.create',
+      'console.power',
+      'schedules.read',
+      'schedules.write',
+      'settings.read',
+    ];
+    await page.goto(`${origin}backups-fixture-page?page=automation`);
+    await page.getByRole('button', { name: 'Add schedule', exact: true }).click();
+    const dialog = page.getByRole('dialog'),
+      action = dialog.getByLabel('Action', { exact: true });
+    await action.selectOption({ label: 'Satisfactory recovery point' });
+    await check(dialog.getByLabel('Backup contents')).toHaveValue('game-data');
+    await check(dialog.getByLabel('Backup contents')).toBeDisabled();
+    await action.selectOption({ label: 'Satisfactory restart when empty' });
+    await dialog.getByLabel('Name', { exact: true }).fill('Daily maintenance');
+    await dialog.getByRole('button', { name: 'Save changes', exact: true }).click();
+    await check(dialog).toHaveCount(0);
+    expect(writes[0]?.body).toMatchObject({
+      action: 'restart',
+      integrationAction: 'satisfactory-restart-when-empty',
+    });
+  });
+  it('distinguishes a verified safety save after a skipped maintenance window', async () => {
+    required = true;
+    const date = '2026-10-16T12:00:00Z';
+    await page.route('**/schedules', (route) =>
+      route.fulfill({
+        json: [
+          {
+            id: 'maintenance',
+            name: 'Maintenance',
+            action: 'stop',
+            integrationAction: 'satisfactory-stop-when-empty',
+            timing: { kind: 'once', at: date },
+            timeZone: 'UTC',
+            enabled: false,
+            status: 'completed',
+          },
+        ],
+      }),
+    );
+    await page.route('**/schedules/maintenance/outcomes', (route) =>
+      route.fulfill({
+        json: {
+          items: [true, false].map((confirmed, index) => ({
+            id: String(index),
+            dueAt: date,
+            status: 'skipped',
+            trigger: 'automatic',
+            reason: 'players_connected',
+            maintenanceSafetySaveConfirmed: confirmed,
+          })),
+          nextCursor: null,
+        },
+      }),
+    );
+    await page.goto(`${origin}backups-fixture-page?page=automation`);
+    await page.getByRole('button', { name: 'Run history', exact: true }).click();
+    await check(
+      page.getByText('Skipped because players were connected.', { exact: true }),
+    ).toHaveCount(1);
+    await check(
+      page.getByText(
+        'Skipped because players were connected. A safety save was verified before the final player check.',
+        { exact: true },
+      ),
+    ).toBeVisible();
+  });
   it('schedules backups with the selected mode and retention within the available capacity', async () => {
     limit = 5;
     await page.goto(`${origin}backups-fixture-page?page=automation`);

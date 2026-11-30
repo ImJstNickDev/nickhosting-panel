@@ -45,7 +45,7 @@ it('creates the first world without trying to save a nonexistent game', async ()
     'safety',
   );
   expect(api.save).not.toHaveBeenCalled();
-  expect(api.createWorld).toHaveBeenCalledWith('New');
+  expect(api.createWorld).toHaveBeenCalledWith('New', undefined, undefined);
 });
 it('rejects save overwrites, duplicate sessions and nonexistent load targets before side effects', async () => {
   const api = fixture();
@@ -88,4 +88,21 @@ it('rechecks management authority before safety save and again before changing m
   ).rejects.toThrow('revoked');
   expect(api.save).toHaveBeenCalledWith('safety');
   expect(api.loadWorld).not.toHaveBeenCalled();
+});
+
+it('accepts native starting-location identifiers and rejects invented identifiers', () => {
+  expect(
+    satisfactoryCreateWorldSchema.safeParse({
+      sessionName: 'New',
+      confirm: true,
+      startingLocation: 'DuneDesert',
+    }).success,
+  ).toBe(true);
+  expect(
+    satisfactoryCreateWorldSchema.safeParse({
+      sessionName: 'New',
+      confirm: true,
+      startingLocation: 'Dune Desert',
+    }).success,
+  ).toBe(false);
 });

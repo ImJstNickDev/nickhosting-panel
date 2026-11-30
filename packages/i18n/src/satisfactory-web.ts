@@ -1,4 +1,31 @@
 export const satisfactoryWebMessages: Record<string, [string, string]> = {
+  'games.satisfactory.notifications.title': ['Operation notifications', 'Notifiche operazioni'],
+  'games.satisfactory.notifications.enable': [
+    'Notify me of completed or failed operations in this server’s panel',
+    'Avvisami nel pannello di questo server quando un’operazione termina o fallisce',
+  ],
+  'games.satisfactory.notifications.completed': [
+    '{count, plural, one {# operation completed} other {# operations completed}}',
+    '{count, plural, one {# operazione completata} other {# operazioni completate}}',
+  ],
+  'games.satisfactory.notifications.failed': [
+    '{count, plural, one {# operation failed} other {# operations failed}}',
+    '{count, plural, one {# operazione non riuscita} other {# operazioni non riuscite}}',
+  ],
+  'games.satisfactory.permissions.resource.overview': ['FICSIT Overview', 'Panoramica FICSIT'],
+  'games.satisfactory.permissions.resource.worlds': ['FICSIT Worlds', 'Mondi FICSIT'],
+  'games.satisfactory.permissions.resource.settings': ['FICSIT Settings', 'Impostazioni FICSIT'],
+  'games.satisfactory.permissions.resource.mods': ['Satisfactory mods', 'Mod di Satisfactory'],
+  'games.satisfactory.permissions.resource.diagnostics': [
+    'Satisfactory diagnostics',
+    'Diagnostica di Satisfactory',
+  ],
+  'games.satisfactory.permissions.read': ['View', 'Visualizza'],
+  'games.satisfactory.permissions.write': ['Manage', 'Gestisci'],
+  'games.satisfactory.permissions.credentials': [
+    'Connect native server API',
+    'Collega API nativa del server',
+  ],
   'games.satisfactory.api.option.autoPause': [
     'Pause when no players are connected',
     'Pausa quando non ci sono giocatori connessi',
@@ -189,6 +216,66 @@ export const satisfactoryWebMessages: Record<string, [string, string]> = {
   ],
   'games.satisfactory.mods.saveProfile': ['Save profile', 'Salva profilo'],
   'games.satisfactory.mods.createProfile': ['Create profile', 'Crea profilo'],
+  'games.satisfactory.mods.compare.title': [
+    'Compare a client profile with installed mods',
+    'Confronta un profilo client con le mod installate',
+  ],
+  'games.satisfactory.mods.compare.invalid': [
+    'Choose a valid SMM3 profile up to 2 MiB.',
+    'Scegli un profilo SMM3 valido fino a 2 MiB.',
+  ],
+  'games.satisfactory.mods.compare.builds': [
+    'Profile build {client} · Server build {server}',
+    'Build del profilo {client} · Build del server {server}',
+  ],
+  'games.satisfactory.mods.compare.empty': [
+    'The profile and server inventory are empty.',
+    'Il profilo e l’inventario del server sono vuoti.',
+  ],
+  'games.satisfactory.mods.compare.exact': ['Same locked version', 'Stessa versione del lockfile'],
+  'games.satisfactory.mods.compare.different': [
+    'Different locked version',
+    'Versione diversa dal lockfile',
+  ],
+  'games.satisfactory.mods.compare.withinRange': [
+    'Installed version satisfies the profile policy',
+    'La versione installata rispetta la regola del profilo',
+  ],
+  'games.satisfactory.mods.compare.outsideRange': [
+    'Installed version falls outside the profile policy',
+    'La versione installata non rientra nella regola del profilo',
+  ],
+  'games.satisfactory.mods.compare.profileOnly': [
+    'Present only in the profile',
+    'Presente solo nel profilo',
+  ],
+  'games.satisfactory.mods.compare.serverOnly': [
+    'Present only on the server',
+    'Presente solo sul server',
+  ],
+  'games.satisfactory.mods.compare.unknown': [
+    'Installed version cannot be compared',
+    'Versione installata non confrontabile',
+  ],
+  'games.satisfactory.mods.compare.profile': ['Profile: {value}', 'Profilo: {value}'],
+  'games.satisfactory.mods.compare.server': ['Installed: {value}', 'Installata: {value}'],
+  'games.satisfactory.mods.compare.targets': [
+    'Targets in profile: {value}',
+    'Piattaforme nel profilo: {value}',
+  ],
+  'games.satisfactory.mods.openConfig': ['Open {name} in Files', 'Apri {name} in File'],
+  'games.satisfactory.mods.smmInspection': [
+    'Inspect the installation seen by the panel',
+    'Esamina l’installazione rilevata dal pannello',
+  ],
+  'games.satisfactory.mods.smmBuild': [
+    'Detected game build: {value}',
+    'Build del gioco rilevata: {value}',
+  ],
+  'games.satisfactory.mods.smmDetected': [
+    'Detected mod folders: {count}',
+    'Cartelle mod rilevate: {count}',
+  ],
   'games.satisfactory.mods.importProfile': [
     'Import SMM profile (.smmprofile)',
     'Importa profilo SMM (.smmprofile)',

@@ -6,9 +6,14 @@ it('bundles both locales and both game transports through the common UI schema',
   expect(satisfactoryUiModule.catalogs.it['games.satisfactory.name']).toBe('Satisfactory');
   expect(satisfactoryUiModule.descriptor.ports[0]?.transports).toEqual(['tcp', 'udp']);
 });
-it('uses explicit server management authority for both native renderers', () => {
+it('uses the declared management grant for each renderer', () => {
   for (const section of satisfactoryUiModule.descriptor.sections) {
-    expect(canManageGameUiSection(section, ['server:read', 'server:manage'])).toBe(true);
+    expect(
+      canManageGameUiSection(section, [
+        ...section.requiredPermissions,
+        ...(section.managePermissions ?? []),
+      ]),
+    ).toBe(true);
     expect(canManageGameUiSection(section, ['server:read'])).toBe(false);
     expect(canManageGameUiSection(section, ['server:read', 'settings.write'])).toBe(false);
   }

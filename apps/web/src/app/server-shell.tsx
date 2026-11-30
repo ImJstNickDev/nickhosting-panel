@@ -5,6 +5,7 @@ import { GameSections } from '../features/game-sections.js';
 import { availableGameSections } from '../features/integrations.js';
 import { ProvisioningHistory } from '../features/provisioning.js';
 import { useServer } from '../features/service-contracts.js';
+import { SatisfactoryNotificationFeed } from '../integrations/satisfactory/notifications.js';
 import { useT } from './i18n.js';
 import './server-game.css';
 
@@ -64,6 +65,11 @@ export function ServerShell() {
           ))}
         </nav>
       )}
+      {server.data.gameId === 'satisfactory' &&
+        server.data.permissionKeys.includes('activity.read') &&
+        server.data.permissionKeys.includes('game.satisfactory.overview.read') && (
+          <SatisfactoryNotificationFeed key={serverId} serverId={serverId} />
+        )}
       <Outlet />
       {statusRoute && (
         <ProvisioningHistory serverId={serverId} operationId={server.data.activeOperationId} />

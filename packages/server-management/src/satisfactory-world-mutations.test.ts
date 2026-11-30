@@ -7,6 +7,8 @@ const fixture = vi.hoisted(() => ({
   state: vi.fn(),
   sessions: vi.fn(),
   advancedSettings: vi.fn(),
+  options: vi.fn(),
+  applyOptions: vi.fn(),
   applyAdvancedSettings: vi.fn(),
   save: vi.fn(),
   createWorld: vi.fn(),
@@ -24,6 +26,8 @@ vi.mock('../../../games/satisfactory/src/api.js', () => ({
     state = fixture.state;
     sessions = fixture.sessions;
     advancedSettings = fixture.advancedSettings;
+    options = fixture.options;
+    applyOptions = fixture.applyOptions;
     applyAdvancedSettings = fixture.applyAdvancedSettings;
     save = fixture.save;
     createWorld = fixture.createWorld;
@@ -40,7 +44,11 @@ import type { AuthContext, SecretCodec } from '@nickhosting/core';
 import type { Database } from '@nickhosting/database';
 import type { Kysely } from 'kysely';
 import { beforeEach } from 'vitest';
-import { applySatisfactoryAdvancedSettings, mutateSatisfactoryWorld } from './satisfactory-api.js';
+import {
+  applySatisfactoryAdvancedSettings,
+  applySatisfactoryOptions,
+  mutateSatisfactoryWorld,
+} from './satisfactory-api.js';
 
 const id = '11111111-1111-4111-8111-111111111111';
 const context = {} as AuthContext;
@@ -150,4 +158,40 @@ it('applies authorized settings through the native API and records audit', async
     'satisfactory.advanced-settings.requested',
     'satisfactory.advanced-settings.updated',
   ]);
+});
+
+it('checks native options and queued values under the lifecycle lock before saving a reviewed draft', async () => {
+  const changes = { 'FG.NetworkQuality': '2' };
+  fixture.options.mockResolvedValue({
+    serverOptions: { 'FG.NetworkQuality': '1' },
+    pendingServerOptions: { 'FG.NetworkQuality': '3' },
+  });
+  await expect(
+    applySatisfactoryOptions(database(), codec, context, id, changes, {
+      'FG.NetworkQuality': { value: '1', pending: null },
+    }),
+  ).rejects.toThrow();
+  expect(fixture.applyOptions).not.toHaveBeenCalled();
+  await applySatisfactoryOptions(database(), codec, context, id, changes, {
+    'FG.NetworkQuality': { value: '1', pending: '3' },
+  });
+  expect(fixture.applyOptions).toHaveBeenCalledWith(changes);
+  await expect(
+    applySatisfactoryOptions(database('offline'), codec, context, id, changes),
+  ).rejects.toThrow();
+  expect(fixture.applyOptions).toHaveBeenCalledTimes(1);
+});
+
+it('refuses advanced settings if a native world change overlaps the settings read', async () => {
+  fixture.state
+    .mockResolvedValueOnce({ isGameRunning: true, activeSessionName: 'Factory' })
+    .mockResolvedValueOnce({ isGameRunning: true, activeSessionName: 'Another factory' });
+  await expect(
+    applySatisfactoryAdvancedSettings(database(), codec, context, id, {
+      expectedSessionName: 'Factory',
+      settings: { 'FG.Test': 'True' },
+      confirmEnable: true,
+    }),
+  ).rejects.toMatchObject({ code: 'conflict' });
+  expect(fixture.applyAdvancedSettings).not.toHaveBeenCalled();
 });

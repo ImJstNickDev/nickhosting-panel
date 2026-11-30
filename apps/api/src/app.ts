@@ -45,9 +45,16 @@ import { registerProfilePhotoRoutes } from './profile-photo.js';
 import { PROVIDER_EVENTS_PATH, receiveProviderEvent } from './provider-events.js';
 import { registerSatisfactoryRoutes } from './satisfactory.js';
 import { registerSatisfactoryApiRoutes } from './satisfactory-api.js';
+import { registerSatisfactoryBlueprintRoutes } from './satisfactory-blueprints.js';
+import { registerSatisfactoryDiagnostics } from './satisfactory-diagnostics.js';
 import { registerSatisfactoryModRoutes } from './satisfactory-mods.js';
+import { registerSatisfactoryNotifications } from './satisfactory-notifications.js';
 import { registerSatisfactoryOverviewRoutes } from './satisfactory-overview.js';
+import { registerSatisfactoryRecoveryVerification } from './satisfactory-recovery-verify.js';
 import { registerSatisfactorySaveRetentionRoutes } from './satisfactory-save-retention.js';
+import { registerSatisfactoryWorldAnnotations } from './satisfactory-world-annotations.js';
+import { registerSatisfactoryWorldBundle } from './satisfactory-world-bundle.js';
+import { registerSatisfactoryWorldProfile } from './satisfactory-world-profile.js';
 import { registerScheduleRoutes } from './schedules.js';
 import { registerServerRoutes } from './servers.js';
 import { receiveSftpEvent, SFTP_EVENTS_PATH } from './sftp-events.js';
@@ -646,8 +653,26 @@ export function createApp(options: Options) {
     http: options.minecraftContentHttp,
   });
   registerSatisfactoryRoutes(app, { db, principal });
+  registerSatisfactoryBlueprintRoutes(app, {
+    principal,
+    management: options.management,
+    env,
+    acquireUploadSlot,
+  });
+  registerSatisfactoryDiagnostics(app, { db, principal, management: options.management });
+  registerSatisfactoryRecoveryVerification(app, {
+    db,
+    env,
+    principal,
+    management: options.management,
+    acquireUploadSlot,
+  });
+  registerSatisfactoryNotifications(app, { db, principal });
   registerSatisfactoryOverviewRoutes(app, { db, codec: options.codec, principal });
   registerSatisfactoryApiRoutes(app, { db, codec: options.codec, principal });
+  registerSatisfactoryWorldBundle(app, { db, principal, management: options.management });
+  registerSatisfactoryWorldProfile(app, { db, principal });
+  registerSatisfactoryWorldAnnotations(app, { db, principal });
   registerSatisfactorySaveRetentionRoutes(app, { db, principal, env: options.env });
   registerSatisfactoryModRoutes(app, {
     db,

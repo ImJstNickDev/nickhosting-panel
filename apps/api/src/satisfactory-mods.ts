@@ -6,7 +6,6 @@ import { z } from 'zod';
 import {
   satisfactoryModLockSchema,
   satisfactoryModSelectionSchema,
-  satisfiesSatisfactoryModVersion,
 } from '../../../games/satisfactory/src/mods.js';
 import {
   satisfactoryModCompatibility,
@@ -37,6 +36,7 @@ import {
 } from '../../../packages/server-management/src/satisfactory-mod-manager.js';
 import type { Variables } from './app.js';
 import { registerSatisfactoryModExternalRoutes } from './satisfactory-mod-external.js';
+import { satisfactoryAvailableUpdates } from './satisfactory-mod-updates.js';
 import type { ServerRouteOptions } from './servers.js';
 
 const key = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/);
@@ -71,7 +71,7 @@ export function registerSatisfactoryModRoutes(
       options.db,
       context,
       id,
-      manage ? 'server:manage' : 'server:read',
+      manage ? 'game.satisfactory.mods.write' : 'game.satisfactory.mods.read',
     );
     const mapping = await options.db
       .selectFrom('runtime_egg_mappings')
@@ -91,47 +91,68 @@ export function registerSatisfactoryModRoutes(
       authorize: () => Promise<void>,
       connection: typeof options.db,
     ) => Promise<T>,
+    permission = 'files.read',
   ) {
     const service = await options.management();
-    return service.access(actor, id, false, async (_identifier, connection, current, server) =>
-      work(
-        service,
-        server,
-        async () => {
-          await service.authorizeTransfer(current, id, false, connection, undefined, server);
-        },
-        connection,
-      ),
+    return service.access(
+      actor,
+      id,
+      false,
+      async (_identifier, connection, current, server) =>
+        work(
+          service,
+          server,
+          async () => {
+            await service.authorizeTransfer(
+              current,
+              id,
+              false,
+              connection,
+              undefined,
+              server,
+              false,
+              permission,
+            );
+          },
+          connection,
+        ),
+      undefined,
+      permission,
     );
   }
   const builds = new WeakMap<object, Map<string, ReturnType<typeof readSatisfactoryGameBuild>>>();
   async function gameBuild(actor: Awaited<ReturnType<typeof options.principal>>, id: string) {
-    return withFiles(actor, id, async (service, server, authorize) => {
-      await authorize();
-      const identifier = server.pterodactyl_identifier!;
-      let pending = builds.get(service.adapter);
-      if (!pending) {
-        pending = new Map();
-        builds.set(service.adapter, pending);
-      }
-      const binding = `${server.id}:${server.pterodactyl_uuid}:${identifier}`;
-      let read = pending.get(binding);
-      if (!read) {
-        read = readSatisfactoryGameBuild(service.adapter, identifier);
-        if (pending.size < 128) {
-          pending.set(binding, read);
-          const current = read;
-          void read
-            .finally(() => {
-              if (pending.get(binding) === current) pending.delete(binding);
-            })
-            .catch(() => {});
+    return withFiles(
+      actor,
+      id,
+      async (service, server, authorize) => {
+        await authorize();
+        const identifier = server.pterodactyl_identifier!;
+        let pending = builds.get(service.adapter);
+        if (!pending) {
+          pending = new Map();
+          builds.set(service.adapter, pending);
         }
-      }
-      const build = await read;
-      await authorize();
-      return build;
-    });
+        const binding = `${server.id}:${server.pterodactyl_uuid}:${identifier}`;
+        let read = pending.get(binding);
+        if (!read) {
+          read = readSatisfactoryGameBuild(service.adapter, identifier);
+          if (pending.size < 128) {
+            pending.set(binding, read);
+            const current = read;
+            void read
+              .finally(() => {
+                if (pending.get(binding) === current) pending.delete(binding);
+              })
+              .catch(() => {});
+          }
+        }
+        const build = await read;
+        await authorize();
+        return build;
+      },
+      'game.satisfactory.mods.read',
+    );
   }
   app.get(base, async (c) => {
     c.header('cache-control', 'no-store');
@@ -183,8 +204,8 @@ export function registerSatisfactoryModRoutes(
   });
   app.get(`${base}/inventory`, async (c) => {
     const actor = await options.principal(c),
-      id = c.req.param('id'),
-      server = await access(actor, id);
+      id = c.req.param('id');
+    await access(actor, id);
     await authorizeServer(options.db, actor, id, 'files.read');
     return c.json(
       await withFiles(actor, id, (service, verified, authorize, connection) =>
@@ -249,43 +270,19 @@ export function registerSatisfactoryModRoutes(
   });
   app.get(`${base}/updates`, async (c) => {
     const actor = await options.principal(c),
-      id = c.req.param('id'),
-      server = await access(actor, id);
+      id = c.req.param('id');
+    await access(actor, id);
     const state = await ensureSatisfactoryModState(options.db, id);
     const selection = satisfactoryModSelectionSchema.parse(state.selection),
       lock = satisfactoryModLockSchema.parse(state.lock);
     const build = await gameBuild(actor, id);
     if (!build) throw new DomainError('configuration_invalid');
-    const { latestSatisfactoryModVersion } = await import(
-      '../../../games/satisfactory/src/mods-catalog.js'
+    const items = await satisfactoryAvailableUpdates(
+      selection,
+      lock,
+      build,
+      AbortSignal.any([c.req.raw.signal, AbortSignal.timeout(30000)]),
     );
-    const items: { reference: string; currentVersion: string; version: string }[] = [];
-    const deadline = AbortSignal.timeout(30000);
-    let cursor = 0;
-    try {
-      await Promise.all(
-        Array.from({ length: Math.min(4, selection.length) }, async () => {
-          while (cursor < selection.length) {
-            const mod = selection[cursor++]!;
-            const currentVersion = lock.mods[mod.reference]?.version;
-            if (!currentVersion) continue;
-            const candidate = latestSatisfactoryModVersion(
-              await satisfactoryModVersions(mod.reference, deadline, {
-                gameBuild: build ?? undefined,
-              }),
-            );
-            if (
-              candidate &&
-              satisfiesSatisfactoryModVersion(candidate.version, `>${currentVersion}`)
-            )
-              items.push({ reference: mod.reference, currentVersion, version: candidate.version });
-          }
-        }),
-      );
-    } catch {
-      throw new DomainError('integration_unavailable');
-    }
-    items.sort((a, b) => a.reference.localeCompare(b.reference));
     return c.json({ items });
   });
   app.post(`${base}/preview`, async (c) => {
@@ -341,7 +338,7 @@ export function registerSatisfactoryModRoutes(
     const result = await options.db.transaction().execute(async (tx) => {
       await lockResources(tx);
       const current = await currentInteractiveContext(tx, actor, options.env);
-      await authorizeServer(tx, current, id, 'server:manage');
+      await authorizeServer(tx, current, id, 'game.satisfactory.mods.write');
       const existing = await tx
         .selectFrom('satisfactory_mod_plans')
         .selectAll()
@@ -574,7 +571,7 @@ export function registerSatisfactoryModRoutes(
     await options.db.transaction().execute(async (tx) => {
       await lockResources(tx);
       const current = await currentInteractiveContext(tx, actor, options.env);
-      const server = await authorizeServer(tx, current, id, 'server:manage');
+      const server = await authorizeServer(tx, current, id, 'game.satisfactory.mods.write');
       if (server.active_operation_id) throw new DomainError('conflict');
       const existing = await tx
         .selectFrom('satisfactory_mod_profiles')
@@ -662,7 +659,7 @@ export function registerSatisfactoryModRoutes(
     await options.db.transaction().execute(async (tx) => {
       await lockResources(tx);
       const current = await currentInteractiveContext(tx, actor, options.env);
-      const server = await authorizeServer(tx, current, id, 'server:manage');
+      const server = await authorizeServer(tx, current, id, 'game.satisfactory.mods.write');
       if (server.active_operation_id) throw new DomainError('conflict');
       const state = await tx
         .selectFrom('satisfactory_mod_states')
@@ -710,7 +707,7 @@ export function registerSatisfactoryModRoutes(
     await options.db.transaction().execute(async (tx) => {
       await lockResources(tx);
       const current = await currentInteractiveContext(tx, actor, options.env);
-      const server = await authorizeServer(tx, current, id, 'server:manage');
+      const server = await authorizeServer(tx, current, id, 'game.satisfactory.mods.write');
       if (server.active_operation_id) throw new DomainError('conflict');
       const existing = await tx
         .selectFrom('satisfactory_mod_profiles')
@@ -773,8 +770,8 @@ export function registerSatisfactoryModRoutes(
   });
   app.get(`${base}/profiles/:profileId/export`, async (c) => {
     const actor = await options.principal(c),
-      id = c.req.param('id'),
-      server = await access(actor, id);
+      id = c.req.param('id');
+    await access(actor, id);
     const profile = await options.db
       .selectFrom('satisfactory_mod_profiles')
       .selectAll()
@@ -824,8 +821,8 @@ export function registerSatisfactoryModRoutes(
   });
   app.post(`${base}/reconcile`, async (c) => {
     const actor = await options.principal(c),
-      id = c.req.param('id'),
-      server = await access(actor, id, true);
+      id = c.req.param('id');
+    await access(actor, id, true);
     const input = z
       .strictObject({
         fingerprint: z.string().regex(/^[a-f0-9]{64}$/),
@@ -848,7 +845,7 @@ export function registerSatisfactoryModRoutes(
               connection,
               await currentInteractiveContext(connection, actor, options.env),
               id,
-              'server:manage',
+              'game.satisfactory.mods.write',
             );
           },
           { limits: resolveSatisfactoryModLimits(options.env) },

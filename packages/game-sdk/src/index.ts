@@ -118,14 +118,51 @@ const capabilitySchema = z
   .strict();
 export type GameCapabilities = z.infer<typeof capabilitySchema>;
 
+export const gameScheduleActionSchema = z.discriminatedUnion('action', [
+  z.strictObject({
+    id: identifier,
+    labelKey: translationKey,
+    action: z.literal('backup'),
+    preset: identifier,
+  }),
+  z.strictObject({
+    id: identifier,
+    labelKey: translationKey,
+    action: z.enum(['restart', 'stop']),
+    whenEmpty: z.literal(true),
+  }),
+]);
+export type GameScheduleAction = z.infer<typeof gameScheduleActionSchema>;
 export const gameBackupPolicySchema = z.strictObject({
   offline: z.enum(['required', 'recommended', 'none']),
+  occupancyCheck: z.boolean().optional(),
+  presets: z
+    .array(
+      z.strictObject({
+        id: identifier,
+        labelKey: translationKey,
+        protected: z.boolean().optional(),
+        paths: z
+          .array(
+            z
+              .string()
+              .max(512)
+              .regex(/^[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*$/)
+              .refine((path) => path.split('/').every((part) => part !== '.' && part !== '..')),
+          )
+          .min(1)
+          .max(16),
+      }),
+    )
+    .max(16)
+    .optional(),
 });
 export type GameBackupPolicy = z.infer<typeof gameBackupPolicySchema>;
 
 /** Compiled integration hooks must be repeatable after worker recovery. Core
  * persists preparation before invoking it and always attempts cleanup. */
 export interface GameBackupHooks<Context> {
+  maintenancePlayerCount?(context: Context): Promise<number | null>;
   prepareBackup?(context: Context, mode: 'offline' | 'live'): Promise<void>;
   /** Compensation only: reverse this backup's preparation, even when the
    * initiating actor or schedule has since lost authority. Never start a new
@@ -153,6 +190,7 @@ export const gameManifestSchema = z
       .default([]),
     capabilities: capabilitySchema,
     backupPolicy: gameBackupPolicySchema.optional(),
+    scheduleActions: z.array(gameScheduleActionSchema).max(16).optional(),
     gatewayMessages: gatewayMessageDefinitionSchema.optional(),
     connection: connectionModeSchema,
     ports: z.array(portRequirementSchema).min(1),
@@ -380,4 +418,9 @@ export function defineGameIntegration(integration: GameIntegration): GameIntegra
   return { ...integration, manifest: parsed.data };
 }
 
+export {
+  backupPresetForFiles,
+  backupPresetIgnored,
+  hasBackupPresetRules,
+} from './backup-presets.js';
 export * from './fileman-read.js';

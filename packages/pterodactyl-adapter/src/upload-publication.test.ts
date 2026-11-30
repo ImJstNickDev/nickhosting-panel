@@ -451,6 +451,22 @@ describe('streamed upload publication', () => {
       calls.indexOf('/upload/file'),
     );
   });
+  it('creates a new copy with the source mode before streaming private bytes', async () => {
+    const f = fixture();
+    await f.adapter.uploadFile('server', 'config/new.txt', {
+      body: body('new contents'),
+      contentLength: 12,
+      maxBytes: 12,
+      inheritModeFrom: { is_file: true, is_symlink: false, mode: '-rw-------', mode_bits: '600' },
+    });
+    expect(f.chmods).toHaveLength(1);
+    expect(f.chmods[0]?.mode).toBe('600');
+    const calls = f.fetcher.mock.calls.map(([url]) => new URL(String(url)).pathname);
+    expect(calls.indexOf('/api/client/servers/server/files/chmod')).toBeLessThan(
+      calls.indexOf('/upload/file'),
+    );
+    expect(f.files.get('/config/new.txt')).toBe('new contents');
+  });
   it.each(['600', '755'])(
     'preserves an existing destination mode %s before publishing',
     async (mode) => {

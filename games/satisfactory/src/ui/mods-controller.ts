@@ -60,6 +60,7 @@ export type ModInventoryItem = {
   managed: boolean;
   dependency: boolean;
   gameFeature: boolean;
+  dependencies?: string[];
   issues?: string[];
 };
 export type ModInventory = {

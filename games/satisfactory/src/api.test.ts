@@ -116,7 +116,7 @@ it('keeps setup online if enumeration times out or the backend becomes unavailab
 it('uses native world and advanced settings payloads without console interpolation', async () => {
   const request = vi.fn().mockResolvedValue(undefined);
   const api = new SatisfactoryApi({ request });
-  await api.createWorld('Factory');
+  await api.createWorld('Factory', undefined, 'DuneDesert');
   await api.loadWorld('Factory_autosave', false);
   await api.applyAdvancedSettings({ 'FG.Test': 'True' });
   expect(request.mock.calls.map((call) => call[0])).toEqual([
@@ -125,8 +125,8 @@ it('uses native world and advanced settings payloads without console interpolati
       data: {
         NewGameData: {
           SessionName: 'Factory',
-          StartingLocation: '',
-          SkipOnboarding: true,
+          StartingLocation: 'DuneDesert',
+          bSkipOnboarding: true,
           AdvancedGameSettings: {},
           CustomOptionsOnlyForModding: {},
         },

@@ -166,9 +166,11 @@ export async function authorizeQueuedEffect(
           ? 'backups.create'
           : operation.action === 'restore'
             ? 'backups.restore'
-            : operation.action === 'minecraft-content'
-              ? 'server:read'
-              : 'server:manage',
+            : operation.action === 'satisfactory-content'
+              ? 'game.satisfactory.mods.write'
+              : operation.action === 'minecraft-content'
+                ? 'server:read'
+                : 'server:manage',
     ),
   );
   if (operation.action === 'minecraft-content') {
@@ -808,6 +810,10 @@ export async function createManagementRuntime(options: ManagementOptions) {
     finalizeGameStop: async (context: import('./lifecycle.js').GameLifecycleContext) => {
       await (await gameRuntime(context.db, context.server.id))?.finalizeStop?.(context);
     },
+    maintenancePlayerCount: async (context: import('./lifecycle.js').GameLifecycleContext) =>
+      (await (
+        await gameRuntime(context.db, context.server.id)
+      )?.maintenancePlayerCount?.(context)) ?? null,
     prepareBackup: async (
       context: import('./lifecycle.js').GameLifecycleContext,
       mode: 'offline' | 'live',
@@ -1264,6 +1270,7 @@ export async function createManagementRuntime(options: ManagementOptions) {
     expectedServer?: Awaited<ReturnType<typeof authorizeServer>>,
     storageCleanup = false,
     permission = storageCleanup ? 'files.delete' : write ? 'files.write' : 'files.read',
+    requiredPermissions: readonly string[] = [],
   ): Promise<void> {
     const timed = <T>(name: string, work: () => Promise<T>) =>
       timing ? timing.measure(name, work) : work();
@@ -1271,7 +1278,7 @@ export async function createManagementRuntime(options: ManagementOptions) {
       currentInteractiveContext(connection, context, env),
     );
     const server = await timed('transfer.serverPermission', () =>
-      authorizeServer(connection, current, serverId, permission),
+      authorizeServer(connection, current, serverId, permission, requiredPermissions),
     );
     if (write) await assertStorageMutationAllowed(connection, storageCleanup);
     if (

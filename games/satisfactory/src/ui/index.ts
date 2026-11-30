@@ -1,3 +1,4 @@
+import { blueprintViewerCatalogs } from '../viewers/blueprint-catalog.js';
 import { diagnosticViewerCatalog } from '../viewers/diagnostic-catalog.js';
 import { satisfactoryLogCatalogs } from '../viewers/log-catalog.js';
 
@@ -30,6 +31,22 @@ import { satisfactorySettingsCatalogs } from './settings-catalog.js';
 
 const prefix = 'games.satisfactory.';
 const translations: Record<string, [string, string]> = {
+  'blueprintNotes.title': ['Notes for {name}', 'Note per {name}'],
+  'blueprintNotes.note': ['Note', 'Nota'],
+  'blueprintNotes.tags': ['Tags', 'Etichette'],
+  'blueprintNotes.tagsHint': ['Separate tags with commas.', 'Separa le etichette con una virgola.'],
+  'blueprintNotes.local': [
+    'Saved in this browser for your account.',
+    'Salvate in questo browser per il tuo account.',
+  ],
+  'blueprintNotes.storage': [
+    'Browser storage is unavailable or the note could not be read.',
+    'La memoria del browser non è disponibile o non è stato possibile leggere la nota.',
+  ],
+  'blueprintNotes.conflict': [
+    'The note changed in another tab. Reopen it to see the latest version.',
+    'La nota è cambiata in un’altra scheda. Riaprila per vedere la versione aggiornata.',
+  ],
   'installation.title': ['Installation', 'Installazione'],
   'api.title': ['FICSIT Settings', 'Impostazioni FICSIT'],
   'api.token': ['Application token', 'Token applicazione'],
@@ -91,6 +108,7 @@ export const satisfactoryUiCatalogs = {
   en: {
     ...baseCatalogs.en,
     ...satisfactoryViewerCatalogs.en,
+    ...blueprintViewerCatalogs.en,
     ...diagnosticViewerCatalog.en,
     ...satisfactoryLogCatalogs.en,
     ...satisfactoryIniCatalogs.en,
@@ -103,6 +121,7 @@ export const satisfactoryUiCatalogs = {
   it: {
     ...baseCatalogs.it,
     ...satisfactoryViewerCatalogs.it,
+    ...blueprintViewerCatalogs.it,
     ...diagnosticViewerCatalog.it,
     ...satisfactoryLogCatalogs.it,
     ...satisfactoryIniCatalogs.it,
@@ -209,7 +228,7 @@ export const satisfactoryUiDescriptor = gameUiDescriptorSchema.parse({
       loader: 'overview',
       renderer: 'satisfactory-overview',
       navigation: { group: 'tools', order: 10, icon: 'activity', placement: 'sidebar' },
-      requiredPermissions: ['server:read'],
+      requiredPermissions: ['game.satisfactory.overview.read'],
       managePermissions: ['server:manage'],
       requiredCapabilities: [],
       columns: [],
@@ -221,8 +240,8 @@ export const satisfactoryUiDescriptor = gameUiDescriptorSchema.parse({
       loader: 'worlds',
       renderer: 'satisfactory-worlds',
       navigation: { group: 'tools', order: 20, icon: 'world', placement: 'sidebar' },
-      requiredPermissions: ['server:read'],
-      managePermissions: ['server:manage'],
+      requiredPermissions: ['game.satisfactory.worlds.read'],
+      managePermissions: ['game.satisfactory.worlds.write'],
       requiredCapabilities: ['worlds'],
       columns: [],
       forms: [],
@@ -233,8 +252,8 @@ export const satisfactoryUiDescriptor = gameUiDescriptorSchema.parse({
       loader: 'server-settings',
       renderer: 'satisfactory-settings',
       navigation: { group: 'config', order: 40, icon: 'settings', placement: 'sidebar' },
-      requiredPermissions: ['server:read'],
-      managePermissions: ['server:manage'],
+      requiredPermissions: ['game.satisfactory.settings.read'],
+      managePermissions: ['game.satisfactory.settings.write'],
       requiredCapabilities: ['files'],
       columns: [],
       forms: [],
@@ -245,8 +264,8 @@ export const satisfactoryUiDescriptor = gameUiDescriptorSchema.parse({
       loader: 'mods',
       renderer: 'satisfactory-mods',
       navigation: { group: 'tools', order: 30, icon: 'layers', placement: 'sidebar' },
-      requiredPermissions: ['server:read'],
-      managePermissions: ['server:manage'],
+      requiredPermissions: ['game.satisfactory.mods.read'],
+      managePermissions: ['game.satisfactory.mods.write'],
       requiredCapabilities: ['mods'],
       columns: [],
       forms: [],
@@ -346,6 +365,12 @@ export const satisfactoryUiModule = defineTrustedGameUiModule({
   },
 });
 
+export {
+  blueprintFileName,
+  blueprintSessionDirectory,
+  pairBlueprintFiles,
+  satisfactoryBlueprintDirectory,
+} from '../blueprints.js';
 export {
   cachedParseSaveHeader,
   type SaveHeader,

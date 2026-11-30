@@ -2,6 +2,41 @@ import type { ColumnType, Generated } from 'kysely';
 
 type Json = ColumnType<unknown, string, string>;
 export interface SatisfactoryModTables {
+  satisfactory_notification_preferences: {
+    server_id: string;
+    actor_id: string;
+    subject_id: string;
+    support_scope: string;
+    last_event_id: string;
+  };
+  satisfactory_blueprint_operations: {
+    server_id: string;
+    operation_id: string;
+    actor_scope: string;
+    command: Json;
+    binding: string;
+    journal: Json;
+    state: 'running' | 'reverting' | 'committed' | 'completed' | 'reverted';
+    updated_at: Generated<Date>;
+  };
+  satisfactory_world_mod_snapshots: {
+    server_id: string;
+    session_name: string;
+    session_key: string;
+    profile: Json;
+    revision: string;
+    observed_at: Generated<Date>;
+  };
+  satisfactory_world_annotations: {
+    server_id: string;
+    session_name: string;
+    save_name: string;
+    session_key: string;
+    save_key: string;
+    pinned: boolean;
+    note: string;
+    revision: string;
+  };
   satisfactory_save_retention: {
     server_id: string;
     session_name: string;
