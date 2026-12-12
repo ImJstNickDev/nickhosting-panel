@@ -312,6 +312,36 @@ describe('bounded Java level.dat validation', () => {
   });
 });
 describe('streamed isolated world staging', () => {
+  it.each(['', 'package/world/'])(
+    'preserves the Skyblock Builder marker alongside %slevel.dat in both import paths',
+    async (sourceRoot) => {
+      const { root } = await environment();
+      const marker = '.skyblockbuilder_level_dat_fixed';
+      const contents = Buffer.from('migration complete');
+      const archive = await makeZip(root, {
+        [`${sourceRoot}${marker}`]: contents,
+        [`${sourceRoot}level.dat`]: levelDat(),
+      });
+      const verifiedArchive = {
+        path: archive.path,
+        sha256: archive.sha256,
+        identity: await lstat(archive.path, { bigint: true }),
+      };
+      const transfer = await inspectMinecraftWorldTransfer(archive.path, {
+        targetWorld: 'imported',
+        verifiedArchive,
+      });
+      expect(transfer.mappings).toContainEqual({
+        source: `${sourceRoot}${marker}`,
+        target: `imported/${marker}`,
+      });
+      const staged = await stageMinecraftWorld(archive.path, {
+        ...options(root, archive.sha256),
+        verifiedArchive,
+      });
+      expect(await readFile(join(staged.directory, 'imported', marker))).toEqual(contents);
+    },
+  );
   it('selects the same wrapped world for compressed transfer and staging, excluding package companions', async () => {
     const { root } = await environment();
     const sourceRoot = 'Package/DIVERSITY 3 v1.6.6 - for 1.14.4';
@@ -361,6 +391,17 @@ describe('streamed isolated world staging', () => {
   it.each([
     { extra: 'other/level.dat', reason: 'minecraft_world_level_data' },
     { extra: 'source/start.sh', reason: 'minecraft_world_protected_file' },
+    { extra: 'source/.env', reason: 'minecraft_world_unsafe_path' },
+    { extra: '.skyblockbuilder_level_dat_fixed', reason: 'minecraft_world_unsafe_path' },
+    {
+      extra: 'source/data/.skyblockbuilder_level_dat_fixed',
+      reason: 'minecraft_world_unsafe_path',
+    },
+    {
+      extra: 'source/.skyblockbuilder_level_dat_fixed/child',
+      reason: 'minecraft_world_unsafe_path',
+    },
+    { extra: 'source/.skyblockbuilder_level_dat_fixed.bak', reason: 'minecraft_world_unsafe_path' },
   ])('rejects $extra in both import paths', async ({ extra, reason }) => {
     const { root } = await environment();
     const archive = await makeZip(root, {
