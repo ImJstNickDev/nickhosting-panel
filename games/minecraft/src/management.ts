@@ -385,11 +385,22 @@ export function planMinecraftWorldImport(
     entries.length > maxEntries
   )
     return invalid('minecraft_world_limits');
+  const roots = entries
+    .filter(
+      (entry) =>
+        entry.type === 'file' && (entry.path === 'level.dat' || entry.path.endsWith('/level.dat')),
+    )
+    .map((entry) => entry.path.slice(0, -'level.dat'.length));
+  if (roots.length !== 1 || roots[0] === undefined) return invalid('minecraft_world_level_data');
+  const sourceRoot = roots[0];
+  // Skyblock Builder records its level.dat migration beside the world's metadata.
+  const skyblockMarker = `${sourceRoot}.skyblockbuilder_level_dat_fixed`;
   let totalBytes = 0;
   const paths = new Set<string>();
   for (const entry of entries) {
     const path = entry.type === 'directory' ? entry.path.replace(/\/$/, '') : entry.path;
     const segments = path.split('/');
+    const isMarker = entry.type === 'file' && path === skyblockMarker;
     if (
       !path ||
       path.length > 1024 ||
@@ -398,11 +409,11 @@ export function planMinecraftWorldImport(
         (character) => character.charCodeAt(0) < 32 || character.charCodeAt(0) === 127,
       ) ||
       segments.some(
-        (part) =>
+        (part, index) =>
           !part ||
           part === '.' ||
           part === '..' ||
-          part.startsWith('.') ||
+          (part.startsWith('.') && !(isMarker && index === segments.length - 1)) ||
           part.endsWith('.') ||
           part.endsWith(' '),
       ) ||
@@ -436,14 +447,6 @@ export function planMinecraftWorldImport(
         return invalid('minecraft_world_file_directory_collision');
     }
   }
-  const roots = entries
-    .filter(
-      (entry) =>
-        entry.type === 'file' && (entry.path === 'level.dat' || entry.path.endsWith('/level.dat')),
-    )
-    .map((entry) => entry.path.slice(0, -'level.dat'.length));
-  if (roots.length !== 1 || roots[0] === undefined) return invalid('minecraft_world_level_data');
-  const sourceRoot = roots[0];
   // Download packages may include artwork and instructions beside the world.
   // Validate the whole inventory above, then promote only the unique level.dat root.
   // sourceRoot includes its trailing slash (or is empty for a root-level world).
