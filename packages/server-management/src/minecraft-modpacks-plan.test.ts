@@ -178,6 +178,17 @@ describe('Modpack preparation policy', () => {
     expect(plan.preserve).toEqual(['config/local.toml']);
     expect(plan.retained).toEqual([]);
   });
+  it('uses the digest to distinguish a timestamp change from an edited KubeJS file', () => {
+    const f = fixture();
+    const path = 'kubejs/config/common.json';
+    f.previous.receipt.files = [file(path)];
+    f.prepared.files = [file(path)];
+    const current = { ...observed(file(path)), modifiedAt: '2026-12-27T00:00:00Z' };
+    f.observation.entries = [current];
+    expect(planMinecraftModpack(f)).toMatchObject({ blockers: [], preserve: [path], write: [] });
+    current.sha256 = 'b'.repeat(64);
+    expect(planMinecraftModpack(f).blockers).toEqual([{ path, reason: 'modified-file' }]);
+  });
   it('blocks modified binary conflicts until a deliberate keep/use choice', () => {
     const f = fixture();
     f.previous.receipt.files = [file('mods/mod.jar')];
