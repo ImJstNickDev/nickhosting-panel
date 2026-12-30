@@ -60,3 +60,50 @@ it('never dispatches backup when the exclusion snapshot could not be read', asyn
   ).rejects.toMatchObject({ upstreamStatus: 403 });
   expect(fetcher).toHaveBeenCalledTimes(1);
 });
+
+it('confirms a missing .pteroignore in the root listing when Wings returns 500', async () => {
+  const fetcher = vi
+    .fn<typeof fetch>()
+    .mockResolvedValueOnce(new Response(null, { status: 500 }))
+    .mockResolvedValueOnce(Response.json({ object: 'list', data: [] }))
+    .mockResolvedValueOnce(Response.json({ attributes: backup }));
+  await createPterodactylAdapter({ ...config, fetcher }).createBackup('f729c8a1', {
+    name: 'fixture',
+  });
+  const listing = new URL(String(fetcher.mock.calls[1]?.[0]));
+  expect(listing.pathname).toBe('/api/client/servers/f729c8a1/files/list');
+  expect(listing.searchParams.get('directory')).toBe('/');
+  expect(JSON.parse(String(fetcher.mock.calls[2]?.[1]?.body)).ignored).toBe(
+    '# No exclusion patterns',
+  );
+});
+
+it.each(['present', 'listing failed'])(
+  'keeps backup exclusions fail-closed after HTTP 500 (%s)',
+  async (scenario) => {
+    const entry = {
+      name: '.pteroignore',
+      mode: '-rw-r--r--',
+      size: 12,
+      is_file: true,
+      is_symlink: false,
+      mimetype: 'text/plain',
+      created_at: backup.created_at,
+      modified_at: backup.created_at,
+    };
+    const fetcher = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response(null, { status: 500 }))
+      .mockResolvedValueOnce(
+        scenario === 'present'
+          ? Response.json({ object: 'list', data: [{ attributes: entry }] })
+          : new Response(null, { status: 403 }),
+      );
+    await expect(
+      createPterodactylAdapter({ ...config, fetcher }).createBackup('f729c8a1', {
+        name: 'fixture',
+      }),
+    ).rejects.toMatchObject({ upstreamStatus: scenario === 'present' ? 500 : 403 });
+    expect(fetcher).toHaveBeenCalledTimes(2);
+  },
+);
