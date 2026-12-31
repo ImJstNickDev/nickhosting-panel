@@ -105,7 +105,10 @@ receive `deletePaths` by default and can confirm the explicit list as before.
   an explicit part of this intent, including an update; protected runtime and
   identity paths remain excluded. Users can enable either option before Install.
 - Existing manual prepare/apply API clients retain their explicit review behavior.
-  Locally changed configuration conflicts still require a file decision.
+  Updates check the plan before stopping the server or taking a backup. When
+  both the installed configuration and the incoming pack differ from the
+  previous receipt, the user must choose which file to keep. Local settings
+  survive automatically when the pack configuration has not changed.
 - Pack `server.properties` is merged through the existing Minecraft parser using
   supported gameplay settings. Network/authentication settings, operator and
   whitelist policy, world selection and generation settings remain local.

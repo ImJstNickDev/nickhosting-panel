@@ -156,11 +156,15 @@ describe('Modpack preparation policy', () => {
     );
     expect(plan.expected.some((entry) => entry.path === 'mods/user.jar')).toBe(false);
   });
-  it('preserves changed configs by default, supports an explicit pack choice', () => {
+  it('requires a decision only when the tracked config and the incoming pack both changed', () => {
     const f = fixture();
     f.previous.receipt.files = [file('config/settings.toml')];
     f.prepared.files = [file('config/settings.toml', 'c')];
     f.observation.entries = [observed(file('config/settings.toml', 'b'))];
+    expect(planMinecraftModpack(f).blockers).toEqual([
+      { path: 'config/settings.toml', reason: 'modified-file' },
+    ]);
+    f.selection.fileDecisions['config/settings.toml'] = 'keep-local';
     const kept = planMinecraftModpack(f);
     expect(kept.write).toEqual([]);
     expect(kept.blockers).toEqual([]);
@@ -169,6 +173,14 @@ describe('Modpack preparation policy', () => {
     const replaced = planMinecraftModpack(f);
     expect(replaced.write[0]?.sha256).toBe('c'.repeat(64));
     expect(replaced.remove).toEqual(['config/settings.toml']);
+  });
+  it('preserves local settings without prompting when the pack config has not changed', () => {
+    const f = fixture();
+    const path = 'config/create-server.toml';
+    f.previous.receipt.files = [file(path)];
+    f.prepared.files = [file(path)];
+    f.observation.entries = [observed(file(path, 'b'))];
+    expect(planMinecraftModpack(f)).toMatchObject({ blockers: [], write: [], preserve: [path] });
   });
   it('does not grant new ownership to untracked configurations', () => {
     const f = fixture();
