@@ -265,9 +265,19 @@ export function planMinecraftModpack(input: {
       prepared.propertiesMerged === true &&
       selection.mode === 'install' &&
       previous === null;
+    // A rewritten local config must not silently mask a new pack version.
+    const incomingConfigChange =
+      selection.mode === 'update' &&
+      file.path !== 'server.properties' &&
+      old &&
+      old.sha256 !== file.sha256;
     if (
       decision === 'keep-local' ||
-      (!initialProperties && !clean && configFile(file.path) && decision !== 'use-pack')
+      (!initialProperties &&
+        !clean &&
+        configFile(file.path) &&
+        !incomingConfigChange &&
+        decision !== 'use-pack')
     ) {
       preserve.push(file.path);
       if (old) retained.push(old);

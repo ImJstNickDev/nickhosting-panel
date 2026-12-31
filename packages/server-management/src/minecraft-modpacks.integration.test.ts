@@ -609,6 +609,39 @@ describe('Modpacks durable preparation and apply', () => {
     });
     expect(f.calls).toEqual([]);
   });
+  it('checks update conflicts before stopping the server or taking a backup', async () => {
+    const f = await fixture();
+    const path = 'config/ftbquests/quests/chapters/welcome.snbt';
+    f.prepared.files = [{ path, size: 20, sha256: 'a'.repeat(64) }];
+    const { operationId } = await f.apply();
+    await f.service.process(operationId);
+    expect((await f.service.snapshot(f.context, f.serverId)).operation?.state).toBe('applied');
+    f.calls.length = 0;
+    f.prepared.pack.version.id = 'v2';
+    f.prepared.files = [{ path, size: 30, sha256: 'c'.repeat(64) }];
+    f.hooks.inspect = async () => ({
+      ...f.observation,
+      entries: [{ path, kind: 'file', size: 19 }],
+    });
+    vi.mocked(f.hooks.prepare).mockImplementation(async (input) => {
+      if (input.runtimeReady) f.calls.push('early-runtime');
+      return f.prepared;
+    });
+    const queued = await f.service.prepare(f.context, f.serverId, {
+      ...f.selection,
+      mode: 'update',
+      versionId: 'v2',
+      install: { backupBefore: true },
+      idempotencyKey: randomUUID(),
+    });
+    if (!queued.operation) throw new Error('Expected update');
+    await f.service.process(queued.operation.id);
+    expect((await f.service.snapshot(f.context, f.serverId)).operation).toMatchObject({
+      state: 'blocked',
+      blockers: [{ path, reason: 'modified-file' }],
+    });
+    expect(f.calls).toEqual([]);
+  });
   it('durably installs without a browser apply request and defaults to no backup', async () => {
     const f = await fixture();
     const queued = await f.service.prepare(f.context, f.serverId, {

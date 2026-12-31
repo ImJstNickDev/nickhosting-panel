@@ -1009,7 +1009,10 @@ export function createMinecraftModpacksService(options: {
                     // Download and local extraction still overlap the runtime branch.
                     await awaitRuntime();
                   },
-                  ...(selection.install
+                  // Plan updates before lifecycle effects. Existing checkpoints must
+                  // still resume through the original early-runtime path.
+                  ...(selection.install &&
+                  (selection.mode !== 'update' || claimed.runtime_preparation !== null)
                     ? {
                         runtimeReady: async (binding: MinecraftModpackRuntimeBinding) => {
                           if (earlyRuntime) throw new DomainError('conflict');

@@ -1011,7 +1011,13 @@ export function createPterodactylAdapter(options: PterodactylOptions) {
         } catch (error) {
           if (error instanceof ResponseTooLargeError)
             throw new DomainError('validation_failed', 413);
-          if (!(error instanceof PterodactylError && error.upstreamStatus === 404)) throw error;
+          if (!(error instanceof PterodactylError)) throw error;
+          if (error.upstreamStatus === 500) {
+            // Some Wings versions report a missing file as 500. Only proceed
+            // when a separate root listing confirms there are no exclusions.
+            const root = await adapter.listFiles(identifier);
+            if (root.some((entry) => entry.name === '.pteroignore')) throw error;
+          } else if (error.upstreamStatus !== 404) throw error;
         }
         // A nonempty comment prevents Wings rereading a subsequently changed file.
         body.ignored = parseInput(backupIgnoredSchema, ignored) || '# No exclusion patterns';

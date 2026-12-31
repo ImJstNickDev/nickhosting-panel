@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type {
   FilemanDirectoryResult,
   FilemanEntry,
@@ -46,6 +47,54 @@ function fixture(tree: Record<string, FilemanEntry[]>, properties?: string) {
   return { service, list, listMany };
 }
 describe('modpack scoped Fileman inventory', () => {
+  it('hashes only tracked same-size content with changed timestamps outside protected paths', async () => {
+    const path = 'kubejs/common.json';
+    const f = fixture({
+      '': [directory('kubejs'), directory('mods'), directory('world')],
+      kubejs: [
+        file('common.json'),
+        file('new.json'),
+        file('same.json'),
+        file('private'),
+        { ...file('link'), kind: 'symlink' },
+      ],
+      mods: [{ ...file('changed.jar'), size: 12 }],
+      world: [file('level.dat')],
+    });
+    const pack = prepared([
+      path,
+      'kubejs/same.json',
+      'kubejs/private',
+      'kubejs/link',
+      'mods/changed.jar',
+      'world/level.dat',
+    ]);
+    const receipt = {
+      ...pack,
+      files: pack.files.map((x) => ({
+        ...x,
+        modifiedAt: x.path === 'kubejs/same.json' ? file('').modifiedAt : '2000-01-01T00:00:00Z',
+      })),
+    };
+    const bytes = Buffer.from('0123456789');
+    vi.mocked(f.service.readMany).mockResolvedValue(new Map([[path, bytes]]));
+    const result = await inspectModpackFiles(f.service, pack, receipt, {
+      ...binding,
+      protectedPaths: ['kubejs/private'],
+    });
+    expect(f.service.readMany).toHaveBeenCalledExactlyOnceWith([{ path, maxBytes: 10 }]);
+    expect(result.entries.find((x) => x.path === path)?.sha256).toBe(
+      createHash('sha256').update(bytes).digest('hex'),
+    );
+  });
+  it('limits digest reads to one Fileman batch and rejects incomplete snapshots', async () => {
+    const names = Array.from({ length: 129 }, (_, i) => `${i}.json`);
+    const f = fixture({ '': [directory('kubejs')], kubejs: names.map(file) });
+    const pack = prepared(names.map((name) => `kubejs/${name}`));
+    vi.mocked(f.service.readMany).mockResolvedValue(new Map());
+    await expect(inspectModpackFiles(f.service, pack, pack, binding)).rejects.toThrow('conflict');
+    expect(vi.mocked(f.service.readMany).mock.calls[0]?.[0]).toHaveLength(128);
+  });
   it('discovers worlds without reading region data and recursively inventories content in batches', async () => {
     const f = fixture({
       '': [

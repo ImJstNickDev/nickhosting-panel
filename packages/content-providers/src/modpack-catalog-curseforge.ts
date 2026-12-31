@@ -54,6 +54,7 @@ const fileSchema = z.object({
   releaseType: z.number(),
   hashes: z.array(z.object({ algo: z.number(), value: str })).max(8),
   isServerPack: z.boolean().default(false),
+  alternateFileId: z.number().int().nonnegative().safe().nullable().optional(),
   serverPackFileId: numericId.nullable().optional(),
   parentProjectFileId: numericId.nullable().optional(),
 });
@@ -73,6 +74,24 @@ function fileDownload(file: File) {
     size: file.fileLength,
     hashes: { ...(sha1 ? { sha1 } : {}), ...(md5 ? { md5 } : {}) },
   });
+}
+// An alternate may be unrelated extras. Require a reciprocal link and the
+// exact pack stem and release, plus matching game and loader metadata.
+function matchesAlternateServerPack(parent: File, alternate: File) {
+  const match = /^(.+)-ServerPack-(\d+(?:\.\d+)+)\.zip$/i.exec(alternate.fileName);
+  return (
+    !!match &&
+    alternate.id === parent.alternateFileId &&
+    alternate.id !== parent.id &&
+    alternate.modId === parent.modId &&
+    alternate.parentProjectFileId === parent.id &&
+    parent.gameVersions.length > 0 &&
+    JSON.stringify([...alternate.gameVersions].sort()) ===
+      JSON.stringify([...parent.gameVersions].sort()) &&
+    parent.fileName.replace(/(?:-(?:alpha|beta))?\.zip$/i, '').toLowerCase() ===
+      `${match[1]}-${match[2]}`.toLowerCase() &&
+    !!fileDownload(alternate)
+  );
 }
 function versionItem(file: File, denied = false): ModpackCatalogVersion {
   const loaders = file.gameVersions
@@ -340,6 +359,30 @@ export class CurseForgeModpackCatalog implements ModpackCatalog {
         (source.parentProjectFileId && source.parentProjectFileId !== selected.id)
       )
         fail('modpack_server_pack_identity');
+    } else if (
+      selected.alternateFileId &&
+      !selected.isServerPack &&
+      !selected.parentProjectFileId
+    ) {
+      const alternate = fileSchema.safeParse(
+        await this.data(`/mods/${p.id}/files/${selected.alternateFileId}`, signal).catch(
+          (error: unknown) => {
+            if (
+              !signal?.aborted &&
+              error instanceof DomainError &&
+              error.code === 'integration_unavailable' &&
+              error.details?.reason === 'content_http_refused' &&
+              error.details.providerStatus === 404
+            )
+              return null;
+            throw error;
+          },
+        ),
+      );
+      if (alternate.success && matchesAlternateServerPack(selected, alternate.data)) {
+        source = alternate.data;
+        version.source = 'server-archive';
+      }
     }
     const artifact = fileDownload(source);
     if (!artifact || !/\.zip$/i.test(artifact.filename))
@@ -369,9 +412,9 @@ export class CurseForgeModpackCatalog implements ModpackCatalog {
       project,
       version,
       kind: 'archive',
-      format: source.isServerPack ? 'server-archive' : 'curseforge-manifest',
+      format: version.source === 'server-archive' ? 'server-archive' : 'curseforge-manifest',
       download: artifact,
-      ...(source.isServerPack && companion && /\.zip$/i.test(companion.filename)
+      ...(version.source === 'server-archive' && companion && /\.zip$/i.test(companion.filename)
         ? { targetManifest: { format: 'curseforge-manifest' as const, download: companion } }
         : {}),
     };

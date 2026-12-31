@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { DomainError } from '@nickhosting/core';
 import type { FilemanReadService } from '@nickhosting/game-sdk';
 import { parseMinecraftProperties } from '../../../games/minecraft/src/management.js';
@@ -115,6 +116,40 @@ export async function inspectModpackFiles(
         queued.add(path);
         pending.push(path);
         if (queued.size > 20000) throw new DomainError('validation_failed');
+      }
+    }
+  }
+  // Some runtimes rewrite unchanged configuration on startup. Recheck ambiguous
+  // timestamps within one Fileman batch. Anything outside the budget keeps the
+  // conservative metadata comparison in the planner.
+  if (receipt) {
+    const excluded = new Set([...binding.protectedPaths, ...worldRoots]);
+    const requests: { path: string; maxBytes: number }[] = [];
+    let remaining = 16 * 1024 ** 2;
+    for (const old of receipt.files) {
+      const entry = entries.get(old.path);
+      if (
+        entry?.kind !== 'file' ||
+        entry.size !== old.size ||
+        (old.modifiedAt && old.modifiedAt === entry.modifiedAt) ||
+        !contentRoots.has(old.path.split('/')[0] ?? '')
+      )
+        continue;
+      const parts = old.path.split('/');
+      if (parts.some((_, i) => excluded.has(parts.slice(0, i + 1).join('/')))) continue;
+      const maxBytes = Math.max(1, entry.size);
+      if (maxBytes > 8 * 1024 ** 2 || maxBytes > remaining) continue;
+      requests.push({ path: old.path, maxBytes });
+      remaining -= maxBytes;
+      if (requests.length === 128 || !remaining) break;
+    }
+    if (requests.length) {
+      const contents = await files.readMany(requests);
+      for (const { path } of requests) {
+        const entry = entries.get(path);
+        const bytes = contents.get(path);
+        if (!entry || !bytes || bytes.byteLength !== entry.size) throw new DomainError('conflict');
+        entry.sha256 = createHash('sha256').update(bytes).digest('hex');
       }
     }
   }

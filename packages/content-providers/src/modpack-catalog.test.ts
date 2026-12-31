@@ -156,7 +156,7 @@ const cfFile = {
   releaseType: 1,
   hashes: [{ algo: 1, value: hash }],
 };
-function curseforge(file = cfFile, project = cfProject) {
+function curseforge(file = cfFile, project = cfProject, alternate: Record<string, unknown> = {}) {
   const mock = transport({
     'api.curseforge.com/v1/categories': { data: [{ id: 4471, slug: 'modpacks' }] },
     'api.curseforge.com/v1/mods/10': { data: project },
@@ -169,6 +169,7 @@ function curseforge(file = cfFile, project = cfProject) {
         isServerPack: true,
         parentProjectFileId: 20,
         fileName: 'server.zip',
+        ...alternate,
       },
     },
     'api.curseforge.com/v1/mods/10/files': { data: [file], pagination: { totalCount: 1 } },
@@ -295,6 +296,45 @@ describe('CurseForge modpack catalog', () => {
       download: { filename: 'server.zip' },
       targetManifest: { format: 'curseforge-manifest', download: { filename: 'pack.zip' } },
     });
+  });
+  it.each([
+    [{}, true],
+    [{ parentProjectFileId: 19 }, false],
+    [{ modId: 11 }, false],
+    [{ id: 22 }, false],
+    [{ fileName: 'Pack-Extras-1.0.zip' }, false],
+    [{ fileName: 'Pack-ServerPack-1.1.zip' }, false],
+    [{ gameVersions: ['1.21.1', 'NeoForge'] }, false],
+    [{ downloadUrl: null }, false],
+  ] as const)('checks alternate server archives %j', async (changes, accepted) => {
+    const file = { ...cfFile, fileName: 'Pack-1.0-BETA.zip', alternateFileId: 21 };
+    const { catalog } = curseforge(file, cfProject, {
+      fileName: 'Pack-ServerPack-1.0.zip',
+      isServerPack: false,
+      ...changes,
+    });
+    const format = accepted ? 'server-archive' : 'curseforge-manifest';
+    expect(await catalog.resolve('10', '20')).toMatchObject({
+      kind: 'archive',
+      format,
+      version: { id: '20', source: format },
+      download: { filename: accepted ? 'Pack-ServerPack-1.0.zip' : file.fileName },
+      ...(accepted ? { targetManifest: { download: { filename: file.fileName } } } : {}),
+    });
+  });
+  it('retains the manifest if the alternate has been removed', async () => {
+    const file = { ...cfFile, alternateFileId: 21 };
+    const { catalog, api } = curseforge(file);
+    const original = api.modpackMetadata.bind(api);
+    vi.spyOn(api, 'modpackMetadata').mockImplementation(async (path, signal) => {
+      if (path.endsWith('/files/21'))
+        throw new DomainError('integration_unavailable', 503, {
+          reason: 'content_http_refused',
+          providerStatus: 404,
+        });
+      return original(path, signal);
+    });
+    expect(await catalog.resolve('10', '20')).toMatchObject({ format: 'curseforge-manifest' });
   });
   it('fetches pinned mod files in two bulk calls without dependency or latest selection', async () => {
     const { api, http, json } = curseforge();
